@@ -61,20 +61,27 @@ Cloud Sync の同期ジョブに対して parseExpression が使えるか、ど�
 ./spike/Test-ParseExpression.ps1 -TenantId <検証テナントのID> -UseDeviceCode
 ```
 
-読み取り系だけで拒否されるかを確かめるには、Synchronization.Read.All と Application.Read.All だけを
-要求するアプリ登録（パブリッククライアント）を用意し、`-ClientId` と `-Scopes` を指定する。
+スコープを絞って試すには、試したいスコープだけを要求するアプリ登録（パブリッククライアント）を用意し、
+`-ClientId` と `-Scopes` を指定する。
 Microsoft Graph Command Line Tools は過去に同意したスコープもトークンに含めるため、そのままでは試せない。
 
-[New-ReadOnlyTestApp.ps1](New-ReadOnlyTestApp.ps1) がこのアプリ登録を作る（テナントに書き込む準備用のスクリプト。
-シークレットは作らず、同意もしない。初回サインインの同意画面で、サインインする管理者が判断する）。
+[New-PermissionTestApp.ps1](New-PermissionTestApp.ps1) がこのアプリ登録を作る。既にあれば、要求するスコープを書き換える
+（テナントに書き込む準備用のスクリプト。シークレットは作らず、同意もしない。サインインの同意画面で、サインインする管理者が判断する）。
+要求するスコープを減らしても、同意済みのスコープは取り消されず、トークンに残る。
 
 ```powershell
-./spike/New-ReadOnlyTestApp.ps1 -TenantId <ID> -UseDeviceCode
-./spike/Test-ParseExpression.ps1 -TenantId <ID> -ClientId <アプリID> -Scopes Application.Read.All, Synchronization.Read.All -UseDeviceCode
+# 読み取り系だけ
+./spike/New-PermissionTestApp.ps1 -TenantId <ID> -Scopes Synchronization.Read.All, Application.Read.All -UseDeviceCode
+./spike/Test-ParseExpression.ps1 -TenantId <ID> -ClientId <アプリID> -Scopes Synchronization.Read.All, Application.Read.All -UseDeviceCode
+
+# ツールが要る最小の組み合わせ（スクリプトの既定）
+./spike/New-PermissionTestApp.ps1 -TenantId <ID> -AppId <アプリID> -UseDeviceCode
+./spike/Test-ParseExpression.ps1 -TenantId <ID> -ClientId <アプリID> -Scopes Synchronization.ReadWrite.All, Application.Read.All -UseDeviceCode
 ```
 
-Zava には 2026-12-18 に「CloudSyncStaging read-only permission test」を作り、MOD Administrator が本人の分だけ同意した
-（組織の代理としての同意はしていない）。検証が終わったら削除してよい。
+Zava には 2026-12-18 にアプリ登録「CloudSyncStaging permission test」（最初の名前は「CloudSyncStaging read-only permission test」）を作った。
+MOD Administrator が本人の分だけ同意した（組織の代理としての同意はしていない）。同意済みのスコープは
+Synchronization.Read.All、Application.Read.All、Synchronization.ReadWrite.All。検証が終わったら削除してよい。
 
 ## 実機の結果
 
@@ -169,24 +176,33 @@ Zava には 2026-12-18 に「CloudSyncStaging read-only permission test」を作
 - 1 件 0.6 秒とすると、ユーザー1人のマッピング全件（137 件）で約80秒かかる。
   全体実行では「式＋入力値」のキャッシュと、変更したマッピングだけを評価する工夫が要る
 
-**5. 権限: parseExpression には Synchronization.ReadWrite.All が要る（読み取り系だけでは 401）**
+**5. 権限: Synchronization.ReadWrite.All と Application.Read.All で足りる（読み取り系だけでは 401）**
 
-Synchronization.ReadWrite.All を含むトークン（Graph Command Line Tools）では上のとおり 200。
-読み取り系だけのトークンは、専用のアプリ登録（`New-ReadOnlyTestApp.ps1` で作成）で試した
-（結果ファイル: `out/summary-20261218-083703.md`）。
+上の 1〜4 は Graph Command Line Tools のトークンで、ほかにも多くのスコープを含んでいた。
+スコープを絞ったトークンは、専用のアプリ登録（`New-PermissionTestApp.ps1` で作成）で試した。
 
-| 呼び出し | トークンのスコープが Synchronization.Read.All と Application.Read.All だけのとき |
-| --- | --- |
-| GET jobs、GET jobs/{id}/schema、GET templates | 200 |
-| POST jobs/{id}/schema/parseExpression（v1.0、beta） | 404（上と同じ。ルートがない） |
-| POST templates/{id}/schema/parseExpression（v1.0、beta、4テンプレートすべて） | **401**（本文なし） |
+| 呼び出し | 読み取り系だけ（Synchronization.Read.All、Application.Read.All） | 最小の組み合わせ（Synchronization.ReadWrite.All、Application.Read.All） |
+| --- | --- | --- |
+| GET servicePrincipals（構成の検索） | 未確認（-ServicePrincipalId を指定した） | 200 |
+| GET jobs、GET jobs/{id}/schema、GET templates | 200 | 200 |
+| POST jobs/{id}/schema/parseExpression（v1.0、beta） | 404 | 404（ルートがない） |
+| POST templates/{id}/schema/parseExpression | **401**（v1.0、beta、4テンプレートすべて。本文なし） | **200** |
+| ユーザーマッピング全件 | — | 137 件すべて HTTP 200、評価成功 134 件。結果は 1〜4 と 1 件も違わない |
+| 連続 20 回 | — | 200×20、平均 607 ms（最小 528、最大 835）、429 なし |
 
+結果ファイル: 読み取り系だけ `out/summary-20261218-083703.md`、最小の組み合わせ `out/summary-20261218-084728.md`
+
+- 最小の組み合わせのトークンに入っていたスコープ: Synchronization.ReadWrite.All、Application.Read.All、
+  Synchronization.Read.All（先に同意した分が残っていた。Synchronization.ReadWrite.All に含まれる範囲）、openid、profile、email。
+  Directory.* や Application.ReadWrite.* は入っていない
 - 拒否は 403 ではなく 401 で返る。ツールでは 401 を「権限不足（Synchronization.ReadWrite.All が要る）」として案内する
 - ドキュメントどおり、読み取り系の権限だけでは動かない。書き込みをしないことは、ツール側の許可リストで担保する
+- ツール全体では、Entra の現在値を読むためのスコープ（User.Read.All など）も別に要る。ここでは試していない
 
 ### ツールの設計への反映
 
 - parseExpression は `templates/AD2AADProvisioning/schema/parseExpression` を使う。ジョブ用は使わない
 - サービスプリンシパルは `applicationTemplateId` で探す
+- 要求する委任スコープは Synchronization.ReadWrite.All と Application.Read.All（それに Entra の現在値を読むスコープ）
 - `%DomainFQDN%`、`%DomainNetBios%` はローカルで置き換えてから送る
 - 呼び出し回数が多いので、キャッシュと並列度の制御（429 が出たら待つ）を入れる
