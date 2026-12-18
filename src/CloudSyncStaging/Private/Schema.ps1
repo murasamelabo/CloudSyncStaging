@@ -1,0 +1,271 @@
+# ジョブのスキーマ（読み込み、ユーザーのマッピングの取り出し、編集、比較）
+#
+# Entra のユーザーを作る object mapping は 2 つある（Provision Active Directory users と
+# Provision Active Directory inetOrgPersons。どちらも targetObjectName が User）。
+# サービスは同じターゲット属性の 2 つの式を Coalesce(先の object mapping の式, 後の式) にまとめて両方に書き戻す
+# （2026-12-18 Zava で確認）。このモジュールはマッピングを変えるとき両方を同じ式にし、
+# 式が違うスキーマを読んだときは、サービスと同じく Coalesce でまとめた式を実際の式として扱う。
+
+$script:CssUserTargetObject = 'User'
+
+function Get-CssSourceAttributeName {
+    <# マッピングの source（attributeMappingSource の JsonNode）が参照している属性の名前を集める #>
+    param([System.Text.Json.Nodes.JsonNode]$Source)
+    $names = [System.Collections.Generic.List[string]]::new()
+    $stack = [System.Collections.Generic.Stack[System.Text.Json.Nodes.JsonNode]]::new()
+    if ($Source) { $stack.Push($Source) }
+    while ($stack.Count) {
+        $n = $stack.Pop()
+        if ("$($n['type'])" -eq 'Attribute' -and "$($n['name'])") { $names.Add("$($n['name'])") }
+        $params = $n['parameters']
+        if ($params) { foreach ($p in $params.AsArray()) { if ($p -and $p['value']) { $stack.Push($p['value']) } } }
+    }
+    @($names | Sort-Object -Unique)
+}
+
+function Get-CssUserRule {
+    <# synchronizationRules のうち、User 向けの object mapping を持つルール（Cloud Sync では 1 つ） #>
+    param([System.Text.Json.Nodes.JsonNode]$Node)
+    foreach ($rule in $Node['synchronizationRules'].AsArray()) {
+        foreach ($om in $rule['objectMappings'].AsArray()) {
+            # JsonObject は列挙できるので、配列で包んで返す（そのまま返すと中身のキーと値に分かれる）
+            if ("$($om['targetObjectName'])" -eq $script:CssUserTargetObject) { return , $rule }
+        }
+    }
+    throw 'スキーマに User 向けの object mapping がありません'
+}
+
+function ConvertTo-CssSchemaModel {
+    <#
+    .SYNOPSIS
+        スキーマの JSON から、評価に使う形を作る。
+        ObjectMappings: sourceObjectName（user、inetOrgPerson）ごとの Enabled、Scope、Mappings
+        Effective: ターゲット属性ごとの実際の式（2 つの object mapping の式が違えば Coalesce でまとめる）
+    #>
+    param([Parameter(Mandatory)][string]$Json, [string]$Label = '')
+    $node = [System.Text.Json.Nodes.JsonNode]::Parse($Json)
+    $rule = Get-CssUserRule $node
+    $containers = @()
+    if ($rule['containerFilter'] -and $rule['containerFilter']['includedContainers']) {
+        $containers = @($rule['containerFilter']['includedContainers'].AsArray() | ForEach-Object { "$_" } | Where-Object { $_ })
+    }
+    $groups = @()
+    if ($rule['groupFilter'] -and $rule['groupFilter']['includedGroups']) {
+        $groups = @($rule['groupFilter']['includedGroups'].AsArray() | ForEach-Object { "$_" } | Where-Object { $_ })
+    }
+
+    $objectMappings = [ordered]@{}
+    $order = [System.Collections.Generic.List[string]]::new()
+    foreach ($om in $rule['objectMappings'].AsArray()) {
+        if ("$($om['targetObjectName'])" -ne $script:CssUserTargetObject) { continue }
+        $sourceName = "$($om['sourceObjectName'])"
+        $mappings = [ordered]@{}
+        foreach ($am in $om['attributeMappings'].AsArray()) {
+            $src = $am['source']
+            $target = "$($am['targetAttributeName'])"
+            $mappings[$target] = [pscustomobject]@{
+                Target           = $target
+                Type             = if ($src) { "$($src['type'])" } else { '' }
+                Name             = if ($src) { "$($src['name'])" } else { '' }
+                Expression       = if ($src) { "$($src['expression'])" } else { '' }
+                SourceJson       = if ($src) { $src.ToJsonString() } else { $null }
+                Attributes       = @(Get-CssSourceAttributeName $src)
+                FlowType         = "$($am['flowType'])"
+                FlowBehavior     = "$($am['flowBehavior'])"
+                DefaultValue     = if ($null -ne $am['defaultValue']) { "$($am['defaultValue'])" } else { $null }
+                MatchingPriority = if ($null -ne $am['matchingPriority']) { [int]"$($am['matchingPriority'])" } else { 0 }
+            }
+        }
+        $scopeGroups = @()
+        if ($om['scope'] -and $om['scope']['inputFilterGroups']) {
+            $scopeGroups = @($om['scope']['inputFilterGroups'].ToJsonString() | ConvertFrom-Json -Depth 50)
+        }
+        $objectMappings[$sourceName] = [pscustomobject]@{
+            SourceObject = $sourceName
+            Name         = "$($om['name'])"
+            Enabled      = ("$($om['enabled'])" -eq 'true')
+            ScopeGroups  = $scopeGroups
+            Mappings     = $mappings
+        }
+        $order.Add($sourceName)
+    }
+
+    # ターゲット属性ごとの実際の式
+    $effective = [ordered]@{}
+    $warnings = [System.Collections.Generic.List[string]]::new()
+    $targets = @($objectMappings.Values | ForEach-Object { $_.Mappings.Keys }) | Sort-Object -Unique
+    foreach ($t in $targets) {
+        $parts = @(foreach ($s in $order) { if ($objectMappings[$s].Mappings.Contains($t)) { $objectMappings[$s].Mappings[$t] } })
+        $distinct = @($parts | ForEach-Object { $_.Expression } | Sort-Object -Unique)
+        if ($parts.Count -eq $order.Count -and $distinct.Count -eq 1) {
+            $effective[$t] = $parts[0] | Select-Object *, @{ n = 'Merged'; e = { $false } }
+            continue
+        }
+        # 式が違う、または片方にしかない: サービスは Coalesce でまとめる
+        $expr = if ($parts.Count -eq 1) { $parts[0].Expression } else { 'Coalesce(' + (($parts | ForEach-Object { $_.Expression }) -join ', ') + ')' }
+        $effective[$t] = [pscustomobject]@{
+            Target           = $t
+            Type             = if ($parts.Count -eq 1) { $parts[0].Type } else { 'Function' }
+            Name             = if ($parts.Count -eq 1) { $parts[0].Name } else { 'Coalesce' }
+            Expression       = $expr
+            SourceJson       = if ($parts.Count -eq 1) { $parts[0].SourceJson } else { $null }
+            Attributes       = @($parts | ForEach-Object { $_.Attributes } | Sort-Object -Unique)
+            FlowType         = $parts[-1].FlowType
+            FlowBehavior     = $parts[-1].FlowBehavior
+            DefaultValue     = $parts[-1].DefaultValue
+            MatchingPriority = ($parts | Measure-Object MatchingPriority -Maximum).Maximum
+            Merged           = $true
+        }
+        $warnings.Add("$t の式が object mapping ごとに違います（$(($order) -join '、')）。サービスと同じく Coalesce でまとめた式で評価します: $expr")
+    }
+
+    [pscustomobject]@{
+        Label           = $Label
+        Json            = $Json
+        Version         = "$($node['version'])"
+        ContainerFilter = $containers
+        GroupFilter     = $groups
+        ObjectMappings  = $objectMappings
+        Effective       = $effective
+        Warnings        = @($warnings)
+    }
+}
+
+function Read-CssSchemaModel {
+    <# ファイルからスキーマを読み、モデルにする #>
+    param([Parameter(Mandatory)][string]$Path, [string]$Label)
+    $full = (Resolve-Path -LiteralPath $Path).ProviderPath
+    $model = ConvertTo-CssSchemaModel -Json ([System.IO.File]::ReadAllText($full)) -Label $(if ($Label) { $Label } else { Split-Path $full -Leaf })
+    $model | Add-Member -NotePropertyName Path -NotePropertyValue $full
+    $model
+}
+
+function Get-CssJobSchemaJson {
+    <# 同期ジョブの現行スキーマ（GET の本文そのまま） #>
+    $res = Invoke-CssGraphRequest -Method GET -Path "$(Get-CssJobPath)/schema"
+    Assert-CssGraphOk $res 'スキーマの取得'
+    $res.Raw
+}
+
+function ConvertTo-CssPutBody {
+    <# GET したスキーマから、PUT に送る本文を作る（先頭の @odata.* を外す） #>
+    param([Parameter(Mandatory)][string]$Json)
+    $node = [System.Text.Json.Nodes.JsonNode]::Parse($Json)
+    foreach ($name in @($node.AsObject() | ForEach-Object { $_.Key })) {
+        if ($name -like '*@odata.*') { $null = $node.AsObject().Remove($name) }
+    }
+    $node.ToJsonString()
+}
+
+function Get-CssAllMappingExpression {
+    <# すべての object mapping の属性マッピングを「source→target.属性」をキーに式の表にする #>
+    param([string]$Json)
+    $map = @{}
+    $node = [System.Text.Json.Nodes.JsonNode]::Parse($Json)
+    foreach ($rule in $node['synchronizationRules'].AsArray()) {
+        foreach ($om in $rule['objectMappings'].AsArray()) {
+            foreach ($am in $om['attributeMappings'].AsArray()) {
+                $key = "$($om['sourceObjectName'])→$($om['targetObjectName']).$($am['targetAttributeName'])"
+                $map[$key] = if ($am['source']) { "$($am['source']['expression'])" } else { '' }
+            }
+        }
+    }
+    $map
+}
+
+function Compare-CssSchemaMappingText {
+    <# 送ったスキーマと保存されたスキーマの式を比べ、違うものを返す（サービスによる書き換えの確認） #>
+    param([Parameter(Mandatory)][string]$Expected, [Parameter(Mandatory)][string]$Actual)
+    $e = Get-CssAllMappingExpression $Expected
+    $a = Get-CssAllMappingExpression $Actual
+    foreach ($k in @(@($e.Keys) + @($a.Keys) | Sort-Object -Unique)) {
+        if ($e[$k] -cne $a[$k]) { [pscustomobject]@{ Mapping = $k; Sent = $e[$k]; Stored = $a[$k] } }
+    }
+}
+
+function Edit-CssUserMappingNode {
+    <#
+    .SYNOPSIS
+        スキーマの JsonNode で、User 向けの object mapping すべての TargetAttribute を同じ source にする。
+        マッピングがなければ追加する。-Remove なら削除する。
+    #>
+    param(
+        [Parameter(Mandatory)][System.Text.Json.Nodes.JsonNode]$Node,
+        [Parameter(Mandatory)][string]$TargetAttribute,
+        [string]$SourceJson,
+        [string]$FlowType,
+        [string]$DefaultValue,
+        [switch]$Remove
+    )
+    $rule = Get-CssUserRule $Node
+    $changed = 0
+    foreach ($om in $rule['objectMappings'].AsArray()) {
+        if ("$($om['targetObjectName'])" -ne $script:CssUserTargetObject) { continue }
+        $list = $om['attributeMappings'].AsArray()
+        $existing = $null
+        foreach ($am in $list) { if ("$($am['targetAttributeName'])" -ceq $TargetAttribute) { $existing = $am; break } }
+        if ($Remove) {
+            if ($existing) { $null = $list.Remove($existing); $changed++ }
+            continue
+        }
+        if (-not $existing) {
+            $existing = [System.Text.Json.Nodes.JsonNode]::Parse((@{
+                        defaultValue            = $null
+                        exportMissingReferences = $false
+                        flowBehavior            = 'FlowWhenChanged'
+                        flowType                = 'Always'
+                        matchingPriority        = 0
+                        targetAttributeName     = $TargetAttribute
+                        source                  = $null
+                    } | ConvertTo-Json -Compress))
+            $list.Add($existing)
+        }
+        $existing['source'] = [System.Text.Json.Nodes.JsonNode]::Parse($SourceJson)
+        if ($FlowType) { $existing['flowType'] = [System.Text.Json.Nodes.JsonValue]::Create($FlowType) }
+        if ($PSBoundParameters.ContainsKey('DefaultValue')) {
+            $existing['defaultValue'] = if ($DefaultValue) { [System.Text.Json.Nodes.JsonValue]::Create($DefaultValue) } else { $null }
+        }
+        $changed++
+    }
+    $changed
+}
+
+function Compare-CssSchemaModel {
+    <# 変更前と変更後のモデルを比べ、変わったマッピングとスコープの設定を返す #>
+    param([Parameter(Mandatory)]$Before, [Parameter(Mandatory)]$After)
+    $targets = @(@($Before.Effective.Keys) + @($After.Effective.Keys) | Sort-Object -Unique)
+    foreach ($t in $targets) {
+        $b = if ($Before.Effective.Contains($t)) { $Before.Effective[$t] } else { $null }
+        $a = if ($After.Effective.Contains($t)) { $After.Effective[$t] } else { $null }
+        $kind = if (-not $b) { 'Added' } elseif (-not $a) { 'Removed' }
+        elseif ($b.Expression -cne $a.Expression) { 'ExpressionChanged' }
+        elseif ($b.FlowType -ne $a.FlowType -or "$($b.DefaultValue)" -cne "$($a.DefaultValue)") { 'OptionChanged' }
+        else { $null }
+        if ($kind) {
+            [pscustomobject]@{
+                Kind     = 'Mapping'
+                Change   = $kind
+                Target   = $t
+                Before   = if ($b) { $b.Expression } else { $null }
+                After    = if ($a) { $a.Expression } else { $null }
+                Detail   = if ($kind -eq 'OptionChanged') { "flowType $($b.FlowType)→$($a.FlowType)、defaultValue '$($b.DefaultValue)'→'$($a.DefaultValue)'" } else { $null }
+            }
+        }
+    }
+    $bc = ($Before.ContainerFilter | Sort-Object) -join '; '
+    $ac = ($After.ContainerFilter | Sort-Object) -join '; '
+    if ($bc -ne $ac) { [pscustomobject]@{ Kind = 'Scope'; Change = 'ContainerFilter'; Target = 'OU'; Before = $bc; After = $ac; Detail = $null } }
+    $bg = ($Before.GroupFilter | Sort-Object) -join '; '
+    $ag = ($After.GroupFilter | Sort-Object) -join '; '
+    if ($bg -ne $ag) { [pscustomobject]@{ Kind = 'Scope'; Change = 'GroupFilter'; Target = 'Group'; Before = $bg; After = $ag; Detail = $null } }
+    foreach ($s in @(@($Before.ObjectMappings.Keys) + @($After.ObjectMappings.Keys) | Sort-Object -Unique)) {
+        $bo = if ($Before.ObjectMappings.Contains($s)) { $Before.ObjectMappings[$s] } else { $null }
+        $ao = if ($After.ObjectMappings.Contains($s)) { $After.ObjectMappings[$s] } else { $null }
+        $bf = if ($bo) { $bo.ScopeGroups | ConvertTo-Json -Depth 20 -Compress } else { '' }
+        $af = if ($ao) { $ao.ScopeGroups | ConvertTo-Json -Depth 20 -Compress } else { '' }
+        if ($bf -cne $af) { [pscustomobject]@{ Kind = 'Scope'; Change = 'ScopeFilter'; Target = $s; Before = $bf; After = $af; Detail = $null } }
+        $be = if ($bo) { $bo.Enabled } else { $false }
+        $ae = if ($ao) { $ao.Enabled } else { $false }
+        if ($be -ne $ae) { [pscustomobject]@{ Kind = 'Scope'; Change = 'Enabled'; Target = $s; Before = "$be"; After = "$ae"; Detail = $null } }
+    }
+}

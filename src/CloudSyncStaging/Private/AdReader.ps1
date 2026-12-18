@@ -1,0 +1,178 @@
+﻿# AD の読み取り（LDAP、読み取りだけ）
+#
+# Windows PowerShell 5.1 でも動く書き方にしている（tools/Export-CssAdSnapshot.ps1 が、
+# モジュールを入れていないドメインのマシンでこのファイルだけを読み込んで使う）。
+# ?? や三項演算子、ConvertFrom-Json -AsHashtable などは使わない。
+#
+# 値の形
+# - バイナリ: Base64（objectGUID、mS-DS-ConsistencyGuid など。Entra の onPremisesImmutableId と同じ形）
+# - objectSid: SDDL の文字列（S-1-5-21-...。Entra の onPremisesSecurityIdentifier と同じ形）
+# - 数値、真偽値: 文字列（真偽値は True / False）
+# - 日時: ISO 8601 の文字列（UTC）
+# - 複数値: 文字列の配列
+
+$script:CssAdBaseAttributes = @(
+    'distinguishedName', 'objectClass', 'objectGUID', 'objectSid', 'mS-DS-ConsistencyGuid',
+    'sAMAccountName', 'userPrincipalName', 'displayName', 'cn', 'memberOf', 'userAccountControl',
+    'isCriticalSystemObject', 'adminDescription', 'mailNickname', 'msExchRecipientTypeDetails', 'whenChanged'
+)
+
+function New-CssDirectoryEntry {
+    param([string]$Server, [string]$Dn, [System.Management.Automation.PSCredential]$Credential)
+    $path = 'LDAP://'
+    if ($Server) { $path += "$Server/" }
+    if ($Dn) { $path += $Dn } elseif ($Server) { $path = $path.TrimEnd('/') }
+    if ($Credential) {
+        return New-Object System.DirectoryServices.DirectoryEntry($path, $Credential.UserName, $Credential.GetNetworkCredential().Password)
+    }
+    New-Object System.DirectoryServices.DirectoryEntry($path)
+}
+
+function Get-CssAdDomainInfo {
+    <# 接続先ドメインの DN、FQDN、NetBIOS 名（%DomainFQDN%、%DomainNetBios% の置き換えに使う） #>
+    [CmdletBinding()]
+    param([string]$Server, [System.Management.Automation.PSCredential]$Credential)
+    $root = New-CssDirectoryEntry -Server $Server -Dn 'RootDSE' -Credential $Credential
+    $domainDn = [string]$root.Properties['defaultNamingContext'].Value
+    $configDn = [string]$root.Properties['configurationNamingContext'].Value
+    $dnsHost = [string]$root.Properties['dnsHostName'].Value
+    $fqdn = (($domainDn -split ',') | Where-Object { $_ -match '^\s*DC=' } | ForEach-Object { ($_ -split '=', 2)[1].Trim() }) -join '.'
+    $netbios = $null
+    try {
+        $parts = New-CssDirectoryEntry -Server $Server -Dn "CN=Partitions,$configDn" -Credential $Credential
+        $s = New-Object System.DirectoryServices.DirectorySearcher($parts)
+        $s.Filter = "(&(objectClass=crossRef)(nCName=$domainDn))"
+        $null = $s.PropertiesToLoad.Add('nETBIOSName')
+        $r = $s.FindOne()
+        if ($r -and $r.Properties['netbiosname'].Count) { $netbios = [string]$r.Properties['netbiosname'][0] }
+    }
+    catch { Write-Verbose "NetBIOS 名を読めませんでした: $($_.Exception.Message)" }
+    New-Object psobject -Property ([ordered]@{
+            DistinguishedName = $domainDn
+            Fqdn              = $fqdn
+            NetBiosName       = $netbios
+            Server            = $(if ($Server) { $Server } else { $dnsHost })
+        })
+}
+
+function ConvertTo-CssAdValue {
+    param([string]$Name, $Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [byte[]]) {
+        if ($Name -ieq 'objectSid') { return (New-Object System.Security.Principal.SecurityIdentifier($Value, 0)).Value }
+        return [Convert]::ToBase64String($Value)
+    }
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime().ToString('o') }
+    if ($Value -is [bool]) { if ($Value) { return 'True' } else { return 'False' } }
+    if ($Value -is [System.__ComObject]) {
+        # IADsLargeInteger（pwdLastSet など）
+        try {
+            $hi = [long]$Value.GetType().InvokeMember('HighPart', 'GetProperty', $null, $Value, $null)
+            $lo = [long]$Value.GetType().InvokeMember('LowPart', 'GetProperty', $null, $Value, $null)
+            if ($lo -lt 0) { $lo += 4294967296 }
+            return [string]($hi * 4294967296 + $lo)
+        }
+        catch { return [string]$Value }
+    }
+    [string]$Value
+}
+
+function ConvertFrom-CssSearchResult {
+    param($Result, [string[]]$Attributes)
+    $attrs = [ordered]@{}
+    foreach ($name in $Attributes) {
+        $key = $name.ToLowerInvariant()
+        if (-not $Result.Properties.Contains($key)) { continue }
+        $vals = @($Result.Properties[$key] | ForEach-Object { ConvertTo-CssAdValue -Name $name -Value $_ } | Where-Object { $null -ne $_ })
+        if ($vals.Count -eq 0) { continue }
+        if ($vals.Count -eq 1 -and $name -notin @('objectClass', 'memberOf', 'proxyAddresses')) { $attrs[$name] = $vals[0] } else { $attrs[$name] = $vals }
+    }
+    $classes = @($attrs['objectClass'])
+    $type = 'user'
+    if ($classes -contains 'inetOrgPerson') { $type = 'inetOrgPerson' }
+    New-Object psobject -Property ([ordered]@{
+            DistinguishedName = [string]$attrs['distinguishedName']
+            ObjectType        = $type
+            Attributes        = $attrs
+        })
+}
+
+function Read-CssAdUser {
+    <#
+    .SYNOPSIS
+        LDAP でユーザー（objectCategory=person かつ objectClass=user。inetOrgPerson を含む）を読む。読み取りだけ。
+    .PARAMETER SearchBase
+        探す場所（DN）。複数可。省略するとドメイン全体
+    .PARAMETER Identity
+        1 件だけ読むとき。sAMAccountName、UPN、DN のどれか
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$Server,
+        [System.Management.Automation.PSCredential]$Credential,
+        [string[]]$SearchBase,
+        [string[]]$Attributes,
+        [string]$Identity,
+        [int]$PageSize = 500
+    )
+    $names = New-Object System.Collections.Generic.List[string]
+    foreach ($a in @($script:CssAdBaseAttributes) + @($Attributes)) {
+        if ($a -and -not ($names | Where-Object { $_ -ieq $a })) { $names.Add($a) }
+    }
+    if (-not $SearchBase -or $SearchBase.Count -eq 0) {
+        $info = Get-CssAdDomainInfo -Server $Server -Credential $Credential
+        $SearchBase = @($info.DistinguishedName)
+    }
+    $filter = '(&(objectCategory=person)(objectClass=user))'
+    if ($Identity) {
+        $esc = $Identity -replace '\\', '\5c' -replace '\*', '\2a' -replace '\(', '\28' -replace '\)', '\29'
+        $filter = "(&(objectCategory=person)(objectClass=user)(|(sAMAccountName=$esc)(userPrincipalName=$esc)(distinguishedName=$esc)))"
+    }
+    $seen = @{}
+    foreach ($base in $SearchBase) {
+        $entry = New-CssDirectoryEntry -Server $Server -Dn $base -Credential $Credential
+        $searcher = New-Object System.DirectoryServices.DirectorySearcher($entry)
+        $searcher.Filter = $filter
+        $searcher.PageSize = $PageSize
+        $searcher.SearchScope = 'Subtree'
+        foreach ($n in $names) { $null = $searcher.PropertiesToLoad.Add($n) }
+        $results = $searcher.FindAll()
+        try {
+            foreach ($r in $results) {
+                $o = ConvertFrom-CssSearchResult -Result $r -Attributes $names
+                if ($seen.ContainsKey($o.DistinguishedName)) { continue }
+                $seen[$o.DistinguishedName] = $true
+                $o
+            }
+        }
+        finally { $results.Dispose() }
+    }
+}
+
+function Write-CssAdSnapshot {
+    <# AD のユーザーを読んで、スナップショット（JSON）にする。ファイルに書いたパスを返す #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [string]$Server,
+        [System.Management.Automation.PSCredential]$Credential,
+        [string[]]$SearchBase,
+        [string[]]$Attributes
+    )
+    $info = Get-CssAdDomainInfo -Server $Server -Credential $Credential
+    $objects = @(Read-CssAdUser -Server $Server -Credential $Credential -SearchBase $SearchBase -Attributes $Attributes)
+    $snapshot = [ordered]@{
+        format     = 'CloudSyncStaging.AdSnapshot/1'
+        exportedAt = (Get-Date).ToUniversalTime().ToString('o')
+        domain     = [ordered]@{ distinguishedName = $info.DistinguishedName; fqdn = $info.Fqdn; netBiosName = $info.NetBiosName }
+        server     = $info.Server
+        searchBase = $(if ($SearchBase) { @($SearchBase) } else { @($info.DistinguishedName) })
+        attributes = @(@($script:CssAdBaseAttributes) + @($Attributes) | Where-Object { $_ } | Sort-Object -Unique)
+        objects    = @($objects | ForEach-Object { [ordered]@{ distinguishedName = $_.DistinguishedName; objectType = $_.ObjectType; attributes = $_.Attributes } })
+    }
+    $json = $snapshot | ConvertTo-Json -Depth 10
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    [System.IO.File]::WriteAllText($full, $json, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Verbose "AD のユーザー $($objects.Count) 件を書き出しました: $full"
+    $full
+}

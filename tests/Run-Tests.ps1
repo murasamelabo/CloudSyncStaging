@@ -1,0 +1,502 @@
+#Requires -Version 7.5
+<#
+.SYNOPSIS
+    CloudSyncStaging のオフラインのテスト。Graph と AD には接続しない（合成データと、Graph・parseExpression の代わりを使う）。
+.EXAMPLE
+    pwsh -File tests/Run-Tests.ps1
+.EXAMPLE
+    pwsh -File tests/Run-Tests.ps1 -Group スコープ
+#>
+param([string]$Group)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+Import-Module (Join-Path $root 'src/CloudSyncStaging/CloudSyncStaging.psd1') -Force
+. (Join-Path $PSScriptRoot 'Fixtures.ps1')
+$script:Mod = Get-Module CloudSyncStaging
+$script:Passed = 0
+$script:Failed = [System.Collections.Generic.List[string]]::new()
+$script:CurrentGroup = ''
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('css-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$null = New-Item -ItemType Directory -Path $tmp
+
+function Start-TGroup([string]$Name) { $script:CurrentGroup = $Name; if (-not $Group -or $Name -like "*$Group*") { Write-Host "`n# $Name" } }
+function Test-It([string]$Name, [scriptblock]$Body) {
+    if ($Group -and $script:CurrentGroup -notlike "*$Group*") { return }
+    try { & $Body; $script:Passed++; Write-Host "  OK  $Name" -ForegroundColor Green }
+    catch { $script:Failed.Add("$($script:CurrentGroup) / $Name"); Write-Host "  NG  $Name`n      $($_.Exception.Message)`n      $($_.InvocationInfo.PositionMessage -replace "`n", "`n      ")" -ForegroundColor Red }
+}
+function global:Assert-Equal($Expected, $Actual, [string]$What = '') {
+    $e = @($Expected) -join '|'; $a = @($Actual) -join '|'
+    if ($e -cne $a) { throw "$What 期待: '$e' 実際: '$a'" }
+}
+function global:Assert-True($Condition, [string]$What = '') { if (-not $Condition) { throw "成り立たない: $What" } }
+function global:Assert-Throws([scriptblock]$Body, [string]$Like = '*') {
+    try { & $Body } catch { if ($_.Exception.Message -like $Like) { return }; throw "例外のメッセージが違う: $($_.Exception.Message)" }
+    throw '例外が出なかった'
+}
+function InModule([scriptblock]$Script, [object[]]$ArgumentList = @()) { & $script:Mod $Script @ArgumentList }
+
+$sp = '11111111-2222-3333-4444-555555555555'
+$jobPath = "/v1.0/servicePrincipals/$sp/synchronization/jobs/AD2AADProvisioning.abc.def"
+
+#region Graph の許可リスト
+Start-TGroup 'Graph の許可リスト'
+Test-It '読み取り（構成の検索、ジョブ、スキーマ、ユーザーの検索）は通る' {
+    InModule {
+        param($jobPath)
+        $null = Test-CssGraphAllowed GET "/v1.0/servicePrincipals?`$filter=applicationTemplateId eq '1a4721b3-e57f-4451-ae87-ef078703ec94'"
+        $null = Test-CssGraphAllowed GET $jobPath
+        $null = Test-CssGraphAllowed GET "$jobPath/schema"
+        $null = Test-CssGraphAllowed GET "/v1.0/users?`$filter=onPremisesImmutableId%20eq%20'abc%2Fdef'&`$select=id"
+        $null = Test-CssGraphAllowed POST '/v1.0/servicePrincipals/11111111-2222-3333-4444-555555555555/synchronization/templates/AD2AADProvisioning/schema/parseExpression'
+    } $jobPath
+}
+Test-It '同期の制御（pause、start、restart の resetScope が空、スキーマの PUT）は通る' {
+    InModule {
+        param($jobPath)
+        Assert-True (Test-CssGraphAllowed POST "$jobPath/pause").Write
+        Assert-True (Test-CssGraphAllowed POST "$jobPath/start").Write
+        Assert-True (Test-CssGraphAllowed POST "$jobPath/restart" '{"criteria":{}}').Write
+        Assert-True (Test-CssGraphAllowed PUT "$jobPath/schema" '{"synchronizationRules":[]}').Write
+    } $jobPath
+}
+Test-It 'restart の resetScope が空でなければ拒否' {
+    Assert-Throws { InModule { param($j) Test-CssGraphAllowed POST "$j/restart" '{"criteria":{"resetScope":"Full"}}' } $jobPath } '*resetScope*'
+    Assert-Throws { InModule { param($j) Test-CssGraphAllowed POST "$j/restart" '{"criteria":{"resetScope":"ForceDeletes"}}' } $jobPath } '*resetScope*'
+}
+Test-It '許可していない呼び出し（オンデマンド、ジョブの作成、ユーザーの変更、大文字違い、パスの細工）は拒否' {
+    foreach ($c in @(
+            @('POST', "$jobPath/provisionOnDemand"), @('POST', "/v1.0/servicePrincipals/$sp/synchronization/jobs"),
+            @('PUT', '/v1.0/users?x=1'), @('GET', '/v1.0/users/abc'), @('POST', "$jobPath/Pause"), @('DELETE', $jobPath),
+            @('GET', "$jobPath/../secrets"), @('GET', "/v1.0/servicePrincipals/$sp/synchronization/jobs/a%2e%2e/schema"),
+            @('POST', "$jobPath/schema/parseExpression"), @('PUT', "$jobPath/bulkUpload"))) {
+        Assert-Throws { InModule { param($m, $p) Test-CssGraphAllowed $m $p '{"synchronizationRules":[]}' } $c[0], $c[1] } '*許可リスト*'
+    }
+}
+Test-It 'スキーマの PUT の本文に synchronizationRules がなければ拒否' {
+    Assert-Throws { InModule { param($j) Test-CssGraphAllowed PUT "$j/schema" '{"x":1}' } $jobPath } '*synchronizationRules*'
+}
+#endregion
+
+#region スコープ
+Start-TGroup 'スコープ'
+function New-TObj([hashtable]$Attrs, [string]$Dn = 'CN=a,OU=Pilot,DC=contoso,DC=example', [string]$Type = 'user') {
+    [pscustomobject]@{ DistinguishedName = $Dn; ObjectType = $Type; Attributes = $Attrs }
+}
+function Test-TClause([hashtable]$Attrs, [string]$Attr, [string]$Op, [string[]]$Values = @()) {
+    InModule { param($o, $c) Test-CssScopeClause $o $c } (New-TObj $Attrs), ([pscustomobject](New-TClause $Attr $Op $Values) | ConvertTo-Json -Depth 5 | ConvertFrom-Json)
+}
+Test-It '値がないとき、否定の演算子は true、それ以外は false' {
+    Assert-Equal $true (Test-TClause @{} 'isCriticalSystemObject' 'IS FALSE') 'IS FALSE'
+    Assert-Equal $true (Test-TClause @{} 'adminDescription' 'NOT REGEX MATCH' '^User_') 'NOT REGEX MATCH'
+    Assert-Equal $true (Test-TClause @{} 'msExchRecipientTypeDetails' '!&' '566259712') '!&'
+    Assert-Equal $true (Test-TClause @{} 'x' 'NOT EQUALS' 'a') 'NOT EQUALS'
+    Assert-Equal $true (Test-TClause @{} 'x' 'IS NULL') 'IS NULL'
+    Assert-Equal $false (Test-TClause @{} 'x' 'IS NOT NULL') 'IS NOT NULL'
+    Assert-Equal $false (Test-TClause @{} 'x' 'REGEX MATCH' '.*') 'REGEX MATCH'
+    Assert-Equal $false (Test-TClause @{} 'x' 'EQUALS' 'a') 'EQUALS'
+    Assert-Equal $false (Test-TClause @{} 'x' 'IS TRUE') 'IS TRUE'
+}
+Test-It '値があるときの演算子' {
+    Assert-Equal $false (Test-TClause @{ isCriticalSystemObject = 'True' } 'isCriticalSystemObject' 'IS FALSE') 'IS FALSE'
+    Assert-Equal $true (Test-TClause @{ isCriticalSystemObject = 'FALSE' } 'isCriticalSystemObject' 'IS FALSE') 'IS FALSE (FALSE)'
+    Assert-Equal $false (Test-TClause @{ adminDescription = 'User_x' } 'adminDescription' 'NOT REGEX MATCH' '^User_') 'NOT REGEX MATCH'
+}
+Test-It 'ビット演算と大文字小文字' {
+    Assert-Equal $true (Test-TClause @{ v = '1' } 'v' '!&' '566259712') '!& 重ならない'
+    Assert-Equal $false (Test-TClause @{ v = '4096' } 'v' '!&' '566259712') '!& 重なる（566259712 = 0x21C07000）'
+    Assert-Equal $true (Test-TClause @{ v = '4096' } 'v' '&' '566259712') '&'
+    Assert-Equal $false (Test-TClause @{ v = 'abc' } 'v' 'EQUALS' 'ABC') 'EQUALS は大文字小文字を区別する'
+    Assert-Equal $true (Test-TClause @{ v = 'abc' } 'v' 'EQUALS' 'abc') 'EQUALS'
+    Assert-Equal $true (Test-TClause @{ v = '10' } 'v' 'Greater_Than' '9') 'Greater_Than'
+    Assert-Equal $true (Test-TClause @{ v = 'x@contoso.example' } 'v' 'ENDS_WITH' '@contoso.example') 'ENDS_WITH'
+    Assert-Equal $true (Test-TClause @{ v = @('a', 'SMTP:x') } 'v' 'REGEX MATCH' '^SMTP:') '複数値のどれか'
+    Assert-Equal $false (Test-TClause @{ v = @('a', 'SMTP:x') } 'v' 'NOT REGEX MATCH' '^SMTP:') '複数値の NOT はどれも一致しない'
+}
+Test-It '知らない演算子は判定できない（$null）' {
+    Assert-Equal '' "$(Test-TClause @{ v = '1' } 'v' 'SOUNDS LIKE' 'x')"
+}
+Test-It 'OU の下にあるかの判定（大文字小文字、空白、エスケープしたカンマ）' {
+    InModule {
+        Assert-True (Test-CssDnUnder 'CN=a,OU=Pilot,DC=contoso,DC=example' 'ou=pilot, dc=contoso, dc=example') '下'
+        Assert-True (Test-CssDnUnder 'OU=Pilot,DC=contoso,DC=example' 'OU=Pilot,DC=contoso,DC=example') '同じ'
+        Assert-True (-not (Test-CssDnUnder 'CN=a,OU=Pilot2,DC=contoso,DC=example' 'OU=Pilot,DC=contoso,DC=example')) '似た名前'
+        Assert-True (-not (Test-CssDnUnder 'CN=a\,OU=Pilot,OU=X,DC=contoso,DC=example' 'OU=Pilot,OU=X,DC=contoso,DC=example')) 'エスケープしたカンマ'
+    }
+}
+Test-It 'OU、グループ、object mapping の有効・無効、フィルターの理由' {
+    $model = InModule { param($j) ConvertTo-CssSchemaModel -Json $j } (New-TSchema)
+    $r = InModule { param($o, $m) Test-CssInScope $o $m } (New-TObj @{ sAMAccountName = 'a' } 'CN=a,OU=Other,DC=contoso,DC=example'), $model
+    Assert-Equal $false $r.InScope; Assert-True ($r.Reason -like 'OU*') $r.Reason
+    $r = InModule { param($o, $m) Test-CssInScope $o $m } (New-TObj @{ sAMAccountName = 'MSOL_1' }), $model
+    Assert-Equal $false $r.InScope; Assert-True ($r.Reason -like '*^MSOL_*') $r.Reason
+    $r = InModule { param($o, $m) Test-CssInScope $o $m } (New-TObj @{ sAMAccountName = 'a' } -Type 'inetOrgPerson'), $model
+    Assert-Equal $true $r.InScope 'inetOrgPerson'
+    $r = InModule { param($o, $m) Test-CssInScope $o $m } (New-TObj @{ sAMAccountName = 'a' } -Type 'computer'), $model
+    Assert-Equal $false $r.InScope 'object mapping がない種類'
+    $model.GroupFilter = @('CN=G1,OU=Groups,DC=contoso,DC=example')
+    $r = InModule { param($o, $m) Test-CssInScope $o $m } (New-TObj @{ sAMAccountName = 'a'; memberOf = @('cn=g1,ou=groups,dc=contoso,dc=example') }), $model
+    Assert-Equal $true $r.InScope 'グループの直接のメンバー'
+    $r = InModule { param($o, $m) Test-CssInScope $o $m } (New-TObj @{ sAMAccountName = 'a'; memberOf = @('CN=G2,OU=Groups,DC=contoso,DC=example') }), $model
+    Assert-Equal $false $r.InScope 'グループのメンバーでない'
+    $model.GroupFilter = @()
+    $model.ObjectMappings['user'].Enabled = $false
+    $r = InModule { param($o, $m) Test-CssInScope $o $m } (New-TObj @{ sAMAccountName = 'a' }), $model
+    Assert-Equal $false $r.InScope '無効な object mapping'
+}
+#endregion
+
+#region スキーマ
+Start-TGroup 'スキーマ'
+Test-It 'User 向けの object mapping だけを読み、ターゲット属性ごとの式を作る' {
+    $m = InModule { param($j) ConvertTo-CssSchemaModel -Json $j } (New-TSchema)
+    Assert-Equal 'inetOrgPerson|user' (@($m.ObjectMappings.Keys) -join '|')
+    Assert-Equal 11 $m.Effective.Count 'ターゲット属性の数'
+    Assert-Equal 'mS-DS-ConsistencyGuid|objectGUID' ($m.Effective['SourceAnchor'].Attributes -join '|')
+    Assert-Equal 'Constant' $m.Effective['DnsDomainName'].Type
+    Assert-Equal 1 $m.Effective['OnPremisesObjectIdentifier'].MatchingPriority
+    Assert-Equal 0 $m.Warnings.Count
+}
+Test-It 'users と inetOrgPersons の式が違えば、Coalesce(inetOrgPersons, users) にまとめて警告する' {
+    $users = Set-TMapping (Get-TUserMappings) 'Title' (New-TFunc 'Upper' @(New-TAttr 'title'))
+    $m = InModule { param($j) ConvertTo-CssSchemaModel -Json $j } (New-TSchema -UserMappings $users)
+    Assert-Equal 'Coalesce([title], Upper([title]))' $m.Effective['Title'].Expression
+    Assert-True $m.Effective['Title'].Merged
+    Assert-Equal 1 $m.Warnings.Count
+}
+Test-It 'マッピングの編集は User 向けの object mapping の両方を変える（追加と削除も）' {
+    $r = InModule {
+        param($j)
+        $node = [System.Text.Json.Nodes.JsonNode]::Parse($j)
+        $n1 = Edit-CssUserMappingNode -Node $node -TargetAttribute 'Department' -SourceJson '{"expression":"[company]","name":"company","type":"Attribute","parameters":[]}'
+        $n2 = Edit-CssUserMappingNode -Node $node -TargetAttribute 'EmployeeId' -SourceJson '{"expression":"[employeeID]","name":"employeeID","type":"Attribute","parameters":[]}'
+        $n3 = Edit-CssUserMappingNode -Node $node -TargetAttribute 'ExtensionAttribute15' -Remove
+        $m = ConvertTo-CssSchemaModel -Json $node.ToJsonString()
+        [pscustomobject]@{ N = "$n1,$n2,$n3"; M = $m; Json = $node.ToJsonString() }
+    } (New-TSchema)
+    Assert-Equal '2,2,2' $r.N
+    Assert-Equal '[company]' $r.M.ObjectMappings['user'].Mappings['Department'].Expression
+    Assert-Equal '[company]' $r.M.ObjectMappings['inetOrgPerson'].Mappings['Department'].Expression
+    Assert-True ($r.M.Effective.Contains('EmployeeId') -and -not $r.M.Effective['EmployeeId'].Merged) '追加'
+    Assert-True (-not $r.M.Effective.Contains('ExtensionAttribute15')) '削除'
+    Assert-Equal 0 $r.M.Warnings.Count
+    $contact = ($r.Json | ConvertFrom-Json).synchronizationRules[0].objectMappings[0].attributeMappings
+    Assert-Equal 1 @($contact).Count '連絡先のマッピングは変えない'
+}
+Test-It '変わったマッピングとスコープの設定を見つける' {
+    $users = Set-TMapping (Get-TUserMappings) 'Department' (New-TFunc 'Upper' @(New-TAttr 'department'))
+    $inet = Set-TMapping (Get-TUserMappings) 'Department' (New-TFunc 'Upper' @(New-TAttr 'department'))
+    $clauses = @(Get-TUserClauses) + @(New-TClause 'sAMAccountName' 'NOT REGEX MATCH' '^svc-')
+    $c = InModule { param($a, $b) Compare-CssSchemaModel -Before (ConvertTo-CssSchemaModel -Json $a) -After (ConvertTo-CssSchemaModel -Json $b) } `
+    (New-TSchema), (New-TSchema -Containers 'OU=Pilot,DC=contoso,DC=example', 'OU=Other,DC=contoso,DC=example' -UserMappings $users -InetOrgMappings $inet -Clauses $clauses)
+    Assert-Equal 'Mapping:ExpressionChanged:Department|Scope:ContainerFilter:OU|Scope:ScopeFilter:inetOrgPerson|Scope:ScopeFilter:user' (($c | ForEach-Object { "$($_.Kind):$($_.Change):$($_.Target)" }) -join '|')
+}
+Test-It 'version と @odata.* の違いは同じスキーマとみなす。PUT の本文から @odata.* を外す' {
+    InModule {
+        param($a)
+        $b = $a -replace 'Date_2026-12-18 00:00:00Z_0', 'Date_2026-12-19 00:00:00Z_5' -replace 'Date:2026-12-18T00:00:00Z', 'Date:2026-12-19T01:38:18Z'
+        Assert-True ($a -ne $b) 'version を書き換えた'
+        Assert-True (Test-CssSchemaSame $a $b) 'version の違い（先頭と directories）'
+        Assert-True (-not (Test-CssSchemaSame $a ($a -replace 'OU=Pilot', 'OU=Pilot2'))) '中身の違い'
+        Assert-True (-not ((ConvertTo-CssPutBody $a) -match '@odata')) '@odata を外す'
+    } (New-TSchema)
+}
+Test-It 'OU のスコープから AD を探す場所を決める' {
+    InModule {
+        $m1 = [pscustomobject]@{ ContainerFilter = @('OU=Pilot,DC=c,DC=e') }
+        $m2 = [pscustomobject]@{ ContainerFilter = @('OU=Sub,OU=Pilot,DC=c,DC=e', 'OU=Other,DC=c,DC=e') }
+        Assert-Equal 'OU=Pilot,DC=c,DC=e|OU=Other,DC=c,DC=e' ((Get-CssSearchBase -Models $m1, $m2) -join '|')
+        Assert-Equal '' "$(Get-CssSearchBase -Models $m1, ([pscustomobject]@{ ContainerFilter = @() }))" 'OU のスコープがなければドメイン全体'
+    }
+}
+#endregion
+
+#region 式の評価
+Start-TGroup '式の評価'
+$domain = [pscustomobject]@{ Fqdn = 'contoso.example'; NetBiosName = 'CONTOSO' }
+Test-It '属性と定数（変数を含む）はローカルで決める' {
+    InModule {
+        param($d)
+        $m = ConvertTo-CssSchemaModel -Json (New-TSchema)
+        $o = [pscustomobject]@{ DistinguishedName = 'x'; ObjectType = 'user'; Attributes = @{ title = 'Mgr' } }
+        $r = Invoke-CssMappingEvaluation -Mapping $m.Effective['Title'] -AdObject $o -Domain $d
+        Assert-Equal 'local:Mgr' "$($r.By):$($r.Values)"
+        $r = Invoke-CssMappingEvaluation -Mapping $m.Effective['DnsDomainName'] -AdObject $o -Domain $d
+        Assert-Equal 'local:contoso.example' "$($r.By):$($r.Values)"
+        $r = Invoke-CssMappingEvaluation -Mapping $m.Effective['DnsDomainName'] -AdObject $o -Domain $null
+        Assert-True (-not $r.Ok) 'ドメインの情報がなければ評価できない'
+    } $domain
+}
+Test-It '関数は parseExpression（の代わり）で評価し、式と入力が同じならキャッシュを使う' {
+    InModule {
+        param($d, $fake)
+        $script:CssParseInvoker = $fake
+        $script:CssParseCache = @{}; $script:CssParseCachePath = $null
+        $m = ConvertTo-CssSchemaModel -Json (New-TSchema)
+        $o1 = [pscustomobject]@{ DistinguishedName = 'x'; ObjectType = 'user'; Attributes = @{ department = ' Sales '; title = 'a' } }
+        $o2 = [pscustomobject]@{ DistinguishedName = 'y'; ObjectType = 'user'; Attributes = @{ department = ' Sales '; title = 'b' } }
+        $before = $global:CssTestParseCalls
+        $r1 = Invoke-CssMappingEvaluation -Mapping $m.Effective['Department'] -AdObject $o1 -Domain $d
+        $r2 = Invoke-CssMappingEvaluation -Mapping $m.Effective['Department'] -AdObject $o2 -Domain $d
+        Assert-Equal 'api:Sales' "$($r1.By):$($r1.Values)"
+        Assert-Equal 'cache:Sales' "$($r2.By):$($r2.Values)" '参照しない属性（title）が違ってもキャッシュを使う'
+        Assert-Equal 1 ($global:CssTestParseCalls - $before) 'API の呼び出し回数'
+    } $domain, $script:TFakeParse
+}
+Test-It '式の中の変数は、送る前にドメインの値に置き換える' {
+    InModule { param($d) Assert-Equal 'Join("@", [sAMAccountName], "contoso.example")' (Resolve-CssExpressionVariable 'Join("@", [sAMAccountName], %DomainFQDN%)' $d) } $domain
+}
+Test-It '入力は参照する属性だけ。複数値は Collection(String) で送る' {
+    InModule {
+        $o = [pscustomobject]@{ DistinguishedName = 'x'; ObjectType = 'user'; Attributes = @{ proxyAddresses = @('SMTP:a@x'); department = 'D'; title = 'T' } }
+        $p = @(Get-CssExpressionInput -AttributeNames 'proxyAddresses', 'department', 'mail' -AdObject $o)
+        Assert-Equal 2 $p.Count '値のない属性は入れない'
+        Assert-Equal '#Collection(String)' $p[1]['value@odata.type']
+        Assert-Equal 'D' $p[0].value
+    }
+}
+Test-It 'ソースアンカーは mS-DS-ConsistencyGuid を優先し、なければ objectGUID' {
+    InModule {
+        Assert-Equal 'Q0c=' (Get-CssSourceAnchor ([pscustomobject]@{ Attributes = @{ 'mS-DS-ConsistencyGuid' = 'Q0c='; objectGUID = 'R1U=' } }))
+        Assert-Equal 'R1U=' (Get-CssSourceAnchor ([pscustomobject]@{ Attributes = @{ objectGUID = 'R1U=' } }))
+    }
+}
+Test-It '[属性] だけの式と変数だけの式は、parseExpression を呼ばずに source を作る' {
+    InModule {
+        Assert-Equal '{"expression":"[title]","name":"title","type":"Attribute","parameters":[]}' ((ConvertTo-CssMappingSourceJson '[title]' | ConvertFrom-Json) | Select-Object expression, name, type, parameters | ConvertTo-Json -Compress)
+        Assert-Equal 'Constant:%DomainFQDN%' (ConvertTo-CssMappingSourceJson '%DomainFQDN%' | ConvertFrom-Json | ForEach-Object { "$($_.type):$($_.name)" })
+    }
+}
+#endregion
+
+#region Entra
+Start-TGroup 'Entra'
+Test-It 'ターゲット属性から Graph のプロパティの値を読む' {
+    InModule {
+        $u = [pscustomobject]@{ accountEnabled = $true; businessPhones = @('+81 3', '+81 4'); onPremisesExtensionAttributes = [pscustomobject]@{ extensionAttribute15 = 'x' }; department = $null }
+        Assert-Equal 'True' (Get-CssEntraValue $u 'AccountEnabled').Values
+        Assert-Equal '+81 3' (Get-CssEntraValue $u 'TelephoneNumber').Values '電話番号は最初の 1 件'
+        Assert-Equal 'x' (Get-CssEntraValue $u 'ExtensionAttribute15').Values
+        Assert-Equal 0 @((Get-CssEntraValue $u 'Department').Values).Count
+        Assert-True (-not (Get-CssEntraValue $u 'OnPremisesObjectIdentifier').Mapped) '比べられない属性'
+    }
+}
+Test-It '値の比べ方（空と値なし、真偽値、複数値の順序）' {
+    InModule {
+        Assert-True (Test-CssValueEqual @() @('')) '空と値なし'
+        Assert-True (Test-CssValueEqual @('True') @('true')) '真偽値'
+        Assert-True (-not (Test-CssValueEqual @('Sales') @('sales'))) '文字列は大文字小文字を区別する'
+        Assert-True (Test-CssValueEqual @('b', 'a') @('a', 'b')) '複数値の順序'
+        Assert-True (-not (Test-CssValueEqual @('a') @('a', 'b'))) '数の違い'
+    }
+}
+#endregion
+
+#region 差分
+Start-TGroup '差分（オフライン）'
+$beforePath = Join-Path $tmp 'schema-before.json'
+$afterPath = Join-Path $tmp 'schema-after.json'
+$snapPath = Join-Path $tmp 'ad.json'
+$diffWork = Join-Path $tmp 'diff-work'
+New-TSchema | Set-Content -LiteralPath $beforePath -Encoding utf8
+$dept = New-TFunc 'Join' @((New-TConst ' '), (New-TFunc 'Trim' @(New-TAttr 'department')), (New-TConst '(staged)'))
+$afterUsers = Set-TMapping (Set-TMapping (Get-TUserMappings) 'Department' $dept) 'Title' (New-TFunc 'Upper' @(New-TAttr 'title'))
+$afterInet = Set-TMapping (Get-TUserMappings) 'Department' $dept
+New-TSchema -Containers 'OU=Pilot,DC=contoso,DC=example', 'OU=Other,DC=contoso,DC=example' -UserMappings $afterUsers -InetOrgMappings $afterInet `
+    -Clauses (@(Get-TUserClauses) + @(New-TClause 'sAMAccountName' 'NOT REGEX MATCH' '^svc-')) | Set-Content -LiteralPath $afterPath -Encoding utf8
+New-TSnapshot -Path $snapPath -Attributes (Get-CssRequiredAdAttribute -SchemaPath $beforePath, $afterPath)
+
+# Entra の代わり: u1 だけが同期済み（UPN は onmicrosoft.com に置き換わっている）
+InModule {
+    param($fake, $anchor)
+    $script:CssParseInvoker = $fake
+    $script:TEntra = [pscustomobject]@{ id = 'e-u1'; onPremisesImmutableId = $anchor; userPrincipalName = 'u1@tenant.onmicrosoft.com'; department = 'Sales'; jobTitle = 'Mgr'; displayName = 'User One'; mailNickname = 'u1'; proxyAddresses = @('SMTP:u1@contoso.example', 'smtp:u1@tenant.onmicrosoft.com') }
+    function script:Get-CssEntraUserIndex { param($Anchors, $UserPrincipalNames, $Mode) [pscustomobject]@{ ByAnchor = @{ $script:TEntra.onPremisesImmutableId = $script:TEntra }; ByUpn = @{ 'u1@tenant.onmicrosoft.com' = $script:TEntra }; Mode = 'Fake' } }
+} $script:TFakeParse, (New-TGuid 1)
+$script:Diff = $null
+Test-It '全件の差分: 分類' {
+    $script:Diff = Invoke-CssDiff -BeforeSchemaPath $beforePath -AfterSchemaPath $afterPath -AdSnapshotPath $snapPath -WorkspacePath $diffWork -Target UserPrincipalName -WarningAction SilentlyContinue 6>$null
+    $c = $script:Diff.Summary.Categories
+    Assert-Equal 'Create=1 Delete=1 Update=3 NoChange=0 OutOfScope=3 Unknown=0' "Create=$($c.Create) Delete=$($c.Delete) Update=$($c.Update) NoChange=$($c.NoChange) OutOfScope=$($c.OutOfScope) Unknown=$($c.Unknown)"
+    $by = @{}; foreach ($u in $script:Diff.Users) { $by[$u.SamAccountName] = $u.Category }
+    Assert-Equal 'Update,Create,Update,Update,Delete' (($by['u1'], $by['u3'], $by['u4'], $by['u5'], $by['svc-backup']) -join ',')
+    Assert-True (-not ($by.ContainsKey('u2') -or $by.ContainsKey('u8') -or $by.ContainsKey('MSOL_abc'))) 'スコープ外のままのユーザーは既定で一覧に入れない'
+}
+Test-It '全件の差分: 属性の前後と Entra の現在値' {
+    $u1 = $script:Diff.Users | Where-Object SamAccountName -eq 'u1'
+    $d = $u1.Attributes | Where-Object Target -eq 'Department'
+    Assert-Equal 'Changed|Sales|Sales (staged)|Sales|True' "$($d.Status)|$($d.Before)|$($d.After)|$($d.Entra)|$($d.EntraWillChange)"
+    $t = $u1.Attributes | Where-Object Target -eq 'Title'
+    Assert-Equal 'Same|Mgr|Mgr' "$($t.Status)|$($t.Before)|$($t.After)" '片方だけの変更は Coalesce で元の値が優先される'
+    Assert-True ($t.Note -like '*Coalesce*') $t.Note
+    $upn = $u1.Attributes | Where-Object Target -eq 'UserPrincipalName'
+    Assert-Equal 'Same|False' "$($upn.Status)|$($upn.EntraWillChange)"
+    Assert-True ($upn.Note -like '*onmicrosoft.com*') $upn.Note
+    Assert-Equal 'SourceAnchor|e-u1' "$($u1.Join)|$($u1.EntraId)"
+    $u3 = $script:Diff.Users | Where-Object SamAccountName -eq 'u3'
+    Assert-Equal 'New|Dev (staged)' (($u3.Attributes | Where-Object Target -eq 'Department') | ForEach-Object { "$($_.Status)|$($_.After)" })
+    $svc = $script:Diff.Users | Where-Object SamAccountName -eq 'svc-backup'
+    Assert-True ($svc.ScopeReasonAfter -like '*^svc-*') $svc.ScopeReasonAfter
+    Assert-True ($script:Diff.Warnings -like '*Coalesce*') '警告'
+}
+Test-It '全件の差分: JSON と CSV を書き出す' {
+    Assert-True (Test-Path $script:Diff.JsonPath) 'JSON'
+    $j = Get-Content $script:Diff.JsonPath -Raw | ConvertFrom-Json
+    Assert-Equal 'CloudSyncStaging.Diff/1' $j.Format
+    $csv = @(Import-Csv $script:Diff.CsvPath)
+    Assert-True ($csv | Where-Object { $_.SamAccountName -eq 'u1' -and $_.Attribute -eq 'Department' -and $_.After -eq 'Sales (staged)' }) 'u1 の Department'
+    Assert-True ($csv | Where-Object { $_.SamAccountName -eq 'svc-backup' -and $_.Category -eq 'スコープ外になる（削除相当）' }) '削除相当の行'
+    Assert-True (-not ($csv | Where-Object { $_.SamAccountName -eq 'u1' -and $_.Attribute -eq 'Title' })) '変わらない行は既定で出さない'
+}
+Test-It '二回目はキャッシュを使い、API を呼ばない' {
+    $r = Invoke-CssDiff -BeforeSchemaPath $beforePath -AfterSchemaPath $afterPath -AdSnapshotPath $snapPath -WorkspacePath $diffWork -Target UserPrincipalName -WarningAction SilentlyContinue 6>$null
+    Assert-Equal 0 $r.Summary.Api
+    Assert-True ($r.Summary.CacheHits -gt 0) 'キャッシュ'
+    Assert-True (Test-Path (Join-Path $diffWork 'cache/parse-cache.json')) 'キャッシュのファイル'
+}
+Test-It 'ユーザー 1 件の評価（-AllMappings）' {
+    $rows = @(Test-CssUser -Identity u4 -BeforeSchemaPath $beforePath -AfterSchemaPath $afterPath -AdSnapshotPath $snapPath -WorkspacePath $diffWork -AllMappings -SkipEntra -WarningAction SilentlyContinue 6>$null)
+    Assert-Equal 11 $rows.Count
+    Assert-Equal 'Changed|HR|HR (staged)' (($rows | Where-Object Target -eq 'Department') | ForEach-Object { "$($_.Status)|$($_.Before)|$($_.After)" })
+    Assert-Equal 'Same|contoso.example' (($rows | Where-Object Target -eq 'DnsDomainName') | ForEach-Object { "$($_.Status)|$($_.After)" })
+    Assert-Equal 'Same|True' (($rows | Where-Object Target -eq 'AccountEnabled') | ForEach-Object { "$($_.Status)|$($_.After)" })
+}
+Test-It 'Entra が自動で入れる値（mailNickname、onmicrosoft.com のアドレス）は違いとしない' {
+    $rows = @(Test-CssUser -Identity u1 -BeforeSchemaPath $beforePath -AfterSchemaPath $beforePath -AdSnapshotPath $snapPath -WorkspacePath $diffWork -AllMappings -WarningAction SilentlyContinue 6>$null)
+    $alias = $rows | Where-Object Target -eq 'Alias'
+    Assert-Equal '|u1|False' "$($alias.After)|$($alias.Entra)|$($alias.EntraWillChange)"
+    Assert-True ($alias.Note -like '*UPN*') $alias.Note
+    $proxy = $rows | Where-Object Target -eq 'ProxyAddresses'
+    Assert-Equal 'False' "$($proxy.EntraWillChange)"
+    Assert-True ($proxy.Note -like '*onmicrosoft.com*') $proxy.Note
+    Assert-Equal 'AccountEnabled|DnsDomainName' ((@($rows | Where-Object EntraWillChange) | ForEach-Object { $_.Target }) -join '|') 'Entra と違うもの（代わりの Entra には accountEnabled と onPremisesDomainName がない）'
+}
+#endregion
+
+#region ステージングの流れ
+Start-TGroup 'ステージングの流れ（Graph の代わり）'
+function Reset-TGraph([string]$Schema) {
+    InModule {
+        param($schema, $sp)
+        $script:CssConnection = [pscustomobject]@{
+            TenantId = 't'; ClientId = 'c'; Scopes = @(); AccessToken = $null; RefreshToken = $null; ExpiresAt = $null; GrantedScopes = @()
+            ServicePrincipalId = $sp; ConfigurationName = 'contoso.example'; JobId = 'AD2AADProvisioning.abc.def'
+        }
+        $script:TG = [pscustomobject]@{ Schema = $schema; Code = 'Active'; Calls = [System.Collections.Generic.List[string]]::new(); Rewrite = $null }
+        function script:Invoke-CssGraphRequest {
+            param($Method, $Path, $Body)
+            $null = Test-CssGraphAllowed -Method $Method -Path $Path -Body $Body
+            $leaf = ($Path -split '/')[-1]
+            $script:TG.Calls.Add("$Method $leaf")
+            $raw = $null; $status = 200
+            switch -Regex ("$Method $leaf") {
+                '^GET AD2AAD' { $raw = @{ id = $script:CssConnection.JobId; schedule = @{ state = $script:TG.Code; interval = 'PT40M' }; status = @{ code = $script:TG.Code } } | ConvertTo-Json -Depth 5 }
+                '^GET schema$' { $raw = $script:TG.Schema }
+                '^PUT schema$' { $script:TG.Schema = if ($script:TG.Rewrite) { & $script:TG.Rewrite $Body } else { $Body }; $status = 204 }
+                '^POST pause$' { $script:TG.Code = 'Paused'; $status = 204 }
+                '^POST (start|restart)$' { $script:TG.Code = 'Active'; $status = 204 }
+            }
+            [pscustomobject]@{ Status = $status; Ok = $true; Body = $(if ($raw) { $raw | ConvertFrom-Json -Depth 100 }); Raw = $raw; ElapsedMs = 0 }
+        }
+    } $Schema, $sp
+}
+function Get-TCalls { InModule { ($script:TG.Calls | Where-Object { $_ -notmatch '^GET' }) -join ',' } }
+function Get-TLiveSchema { InModule { $script:TG.Schema } }
+$deptSource = '{"expression":"Upper([department])","name":"Upper","type":"Function","parameters":[{"key":"source","value":{"expression":"[department]","name":"department","type":"Attribute","parameters":[]}}]}'
+
+Test-It '-WhatIf では何も書き込まない' {
+    Reset-TGraph (New-TSchema)
+    $w = Join-Path $tmp 'ws-whatif'
+    Start-CssStaging -WorkspacePath $w -WhatIf 6>$null
+    Assert-Equal '' (Get-TCalls)
+    Assert-True (-not (Test-Path (Join-Path $w 'state.json'))) '状態ファイルを作らない'
+}
+Test-It '開始 → ツールで編集 → 反映（PUT して start）' {
+    Reset-TGraph (New-TSchema)
+    $w = Join-Path $tmp 'ws-publish'
+    $null = Start-CssStaging -WorkspacePath $w -Force 6>$null
+    Assert-Equal 'POST pause' (Get-TCalls)
+    $st = Get-Content (Join-Path $w 'state.json') -Raw | ConvertFrom-Json
+    Assert-Equal 'Staging' $st.Status
+    Assert-True (Test-Path $st.BaselineSchemaPath) '退避したスキーマ'
+    Assert-Throws { Start-CssStaging -WorkspacePath $w -Force 6>$null } '*ステージング中*'
+
+    $r = Set-CssUserMapping -WorkspacePath $w -TargetAttribute Department -SourceJson $deptSource
+    Assert-Equal 'Trim([department])|Upper([department])|2' "$($r.Before)|$($r.After)|$($r.ObjectMappings)"
+    $c = @(Compare-CssSchema -WorkspacePath $w 6>$null)
+    Assert-Equal 'Department' ($c.Target -join ',')
+
+    Publish-CssStaging -WorkspacePath $w -WhatIf 6>$null
+    Assert-Equal 'POST pause' (Get-TCalls) '-WhatIf では PUT しない'
+    Publish-CssStaging -WorkspacePath $w -Force 6>$null
+    Assert-Equal 'POST pause,PUT schema,POST start' (Get-TCalls)
+    $live = InModule { param($j) ConvertTo-CssSchemaModel -Json $j } (Get-TLiveSchema)
+    Assert-Equal 'Upper([department])' $live.Effective['Department'].Expression
+    Assert-Equal 1 @(Get-ChildItem (Join-Path $w 'backups')).Count 'PUT の前の退避'
+    Assert-Equal 'Published' (Get-Content (Join-Path $w 'state.json') -Raw | ConvertFrom-Json).Status
+
+    Undo-CssStaging -WorkspacePath $w -Force 6>$null
+    Assert-Equal 'POST pause,PUT schema,POST start,PUT schema,POST start' (Get-TCalls)
+    $live = InModule { param($j) ConvertTo-CssSchemaModel -Json $j } (Get-TLiveSchema)
+    Assert-Equal 'Trim([department])' $live.Effective['Department'].Expression
+    Assert-Equal 'Undone' (Get-Content (Join-Path $w 'state.json') -Raw | ConvertFrom-Json).Status
+}
+Test-It 'ポータルで編集した場合は PUT せずに再開する。restart も選べる' {
+    Reset-TGraph (New-TSchema)
+    $w = Join-Path $tmp 'ws-portal'
+    $null = Start-CssStaging -WorkspacePath $w -Force 6>$null
+    InModule { $script:TG.Schema = $script:TG.Schema -replace '"expression":\s*"Trim\(\[department\]\)"', '"expression": "Trim([company])"' }
+    $c = @(Compare-CssSchema -WorkspacePath $w 6>$null)
+    Assert-Equal 'Department' ($c.Target -join ',') 'ジョブの現行スキーマを変更後として比べる'
+    Publish-CssStaging -WorkspacePath $w -Restart -Force 6>$null
+    Assert-Equal 'POST pause,POST restart' (Get-TCalls)
+}
+Test-It 'ツールとポータルの両方で編集していたら、反映を止める' {
+    Reset-TGraph (New-TSchema)
+    $w = Join-Path $tmp 'ws-conflict'
+    $null = Start-CssStaging -WorkspacePath $w -Force 6>$null
+    $null = Set-CssUserMapping -WorkspacePath $w -TargetAttribute Department -SourceJson $deptSource
+    InModule { $script:TG.Schema = $script:TG.Schema -replace 'OU=Pilot', 'OU=Pilot2' }
+    Assert-Throws { Publish-CssStaging -WorkspacePath $w -Force 6>$null } '*両方*'
+    Assert-Equal 'POST pause' (Get-TCalls)
+}
+Test-It 'サービスが式を書き換えたら、再開せずに止める' {
+    Reset-TGraph (New-TSchema)
+    $w = Join-Path $tmp 'ws-rewrite'
+    $null = Start-CssStaging -WorkspacePath $w -Force 6>$null
+    $null = Set-CssUserMapping -WorkspacePath $w -TargetAttribute Department -SourceJson $deptSource
+    InModule { $script:TG.Rewrite = { param($b) $b -replace '"expression":"Upper\(\[department\]\)"', '"expression":"Coalesce(Trim([department]), Upper([department]))"' } }
+    Publish-CssStaging -WorkspacePath $w -Force -WarningAction SilentlyContinue 6>$null
+    Assert-Equal 'POST pause,PUT schema' (Get-TCalls) 'start しない'
+    Assert-Equal 'Staging' (Get-Content (Join-Path $w 'state.json') -Raw | ConvertFrom-Json).Status
+}
+#endregion
+
+#region Windows PowerShell 5.1
+Start-TGroup 'Windows PowerShell 5.1'
+Test-It 'AD の読み取りのファイルは 5.1 で読み込め、値を変換できる' {
+    $ps51 = Get-Command powershell.exe -ErrorAction SilentlyContinue
+    if (-not $ps51) { Write-Host '      （powershell.exe がないので飛ばします）'; return }
+    $reader = Join-Path $root 'src/CloudSyncStaging/Private/AdReader.ps1'
+    $cmd = "`$ErrorActionPreference='Stop'; . '$reader'; " +
+    "[byte[]]`$g = 1..16; ConvertTo-CssAdValue -Name objectGUID -Value `$g; " +
+    "`$sid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-21-1-2-3-1001'); [byte[]]`$b = New-Object byte[] `$sid.BinaryLength; `$sid.GetBinaryForm(`$b, 0); ConvertTo-CssAdValue -Name objectSid -Value `$b; " +
+    "ConvertTo-CssAdValue -Name isCriticalSystemObject -Value `$true; ConvertTo-CssAdValue -Name whenChanged -Value ([DateTime]::SpecifyKind([DateTime]'2026-12-18T00:00:00', 'Utc')); `$PSVersionTable.PSVersion.Major"
+    $out = & $ps51.Source -NoProfile -NonInteractive -Command $cmd 2>&1
+    $lines = @($out | ForEach-Object { "$_" })
+    Assert-Equal 'AQIDBAUGBwgJCgsMDQ4PEA==|S-1-5-21-1-2-3-1001|True|2026-12-18T00:00:00.0000000Z|5' ($lines -join '|')
+}
+Test-It 'スナップショットの書き出しツールは 5.1 で構文が通る' {
+    $ps51 = Get-Command powershell.exe -ErrorAction SilentlyContinue
+    if (-not $ps51) { Write-Host '      （powershell.exe がないので飛ばします）'; return }
+    $tool = Join-Path $root 'tools/Export-CssAdSnapshot.ps1'
+    $out = & $ps51.Source -NoProfile -NonInteractive -Command "`$e = `$null; `$null = [System.Management.Automation.Language.Parser]::ParseFile('$tool', [ref]`$null, [ref]`$e); `$e.Count" 2>&1
+    Assert-Equal '0' "$out"
+}
+#endregion
+
+Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+Write-Host "`n合格 $($script:Passed) 件、失敗 $($script:Failed.Count) 件"
+foreach ($f in $script:Failed) { Write-Host "  失敗: $f" -ForegroundColor Red }
+if ($script:Failed.Count) { exit 1 }
