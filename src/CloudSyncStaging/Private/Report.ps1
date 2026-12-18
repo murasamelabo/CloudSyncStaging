@@ -1,6 +1,7 @@
 # 差分の HTML レポート（単一ファイル。差分のデータを JSON で埋め込み、表示の CSS と JS も中に入れる）
 #
-# テンプレートは Web/report.html。Web/common.css と Web/common.js（Web UI と共通の表示部品）を埋め込む。
+# テンプレートは Web/report.html。Web/primer.css（Primer のデザイントークン）、Web/common.css、Web/octicons.js（アイコン）、
+# Web/common.js（Web UI と共通の表示部品）を埋め込む。
 # 外部のファイルやネットワークには何も取りに行かないので、そのまま共有できる。
 
 $script:CssWebRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../Web'))
@@ -24,7 +25,9 @@ function ConvertTo-CssReportHtml {
     try { $stamp = ([datetimeoffset]::Parse("$($Diff.GeneratedAt)")).LocalDateTime.ToString('yyyy/MM/dd HH:mm') } catch { }
     $title = (@('Cloud Sync 差分レポート', $Diff.Configuration, $stamp) | Where-Object { $_ }) -join ' - '
     (Get-CssWebAsset 'report.html').
+    Replace('/*__CSS_PRIMER_CSS__*/', (Get-CssWebAsset 'primer.css')).
     Replace('/*__CSS_COMMON_CSS__*/', (Get-CssWebAsset 'common.css')).
+    Replace('/*__CSS_OCTICONS_JS__*/', (Get-CssWebAsset 'octicons.js')).
     Replace('/*__CSS_COMMON_JS__*/', (Get-CssWebAsset 'common.js')).
     Replace('__CSS_TITLE__', [System.Net.WebUtility]::HtmlEncode($title)).
     Replace('__CSS_DIFF_DATA__', $json)

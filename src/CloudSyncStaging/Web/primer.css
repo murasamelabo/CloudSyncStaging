@@ -1,0 +1,528 @@
+/* Primer のデザイントークン（このツールで使うものだけ）
+   tools/Build-PrimerAssets.ps1 が @primer/primitives 11.10.1 から作った。手で直さない
+   https://primer.style/
+
+   The MIT License (MIT)
+
+   Copyright (c) 2018 GitHub Inc.
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+*/
+/* --octicon-* は Octicons のアイコンの data URI（CSS の mask で使う）
+   tools/Build-PrimerAssets.ps1 が @primer/octicons 19.44.0 から作った。手で直さない
+   https://primer.style/
+
+   MIT License
+
+   Copyright (c) 2026 GitHub Inc.
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+*/
+:root {
+  --base-size-2: 0.125rem;
+  --base-size-4: 0.25rem;
+  --base-size-6: 0.375rem;
+  --base-size-8: 0.5rem;
+  --base-size-12: 0.75rem;
+  --base-size-16: 1rem;
+  --base-size-20: 1.25rem;
+  --base-size-24: 1.5rem;
+  --base-size-28: 1.75rem;
+  --base-size-32: 2rem;
+  --base-size-40: 2.5rem;
+  --base-size-48: 3rem;
+  --borderRadius-small: 0.1875rem;
+  --borderRadius-medium: 0.375rem;
+  --borderRadius-large: 0.75rem;
+  --borderRadius-full: 624.9375rem;
+  --borderWidth-thin: 0.0625rem;
+  --borderWidth-thick: 0.125rem;
+  --focus-outline-width: 0.125rem;
+  --focus-outline-offset: -0.125rem;
+  --control-xsmall-size: 1.5rem;
+  --control-small-size: 1.75rem;
+  --control-medium-size: 2rem;
+  --control-large-size: 2.5rem;
+  --control-small-gap: 0.25rem;
+  --control-medium-gap: 0.5rem;
+  --control-small-paddingInline-condensed: 0.5rem;
+  --control-small-paddingInline-normal: 0.75rem;
+  --control-medium-paddingInline-condensed: 0.5rem;
+  --control-medium-paddingInline-normal: 0.75rem;
+  --control-medium-paddingBlock: 0.375rem;
+  --overlay-borderRadius: 0.375rem;
+  --overlay-padding-normal: 1rem;
+  --overlay-padding-condensed: 0.5rem;
+  --stack-gap-condensed: 0.5rem;
+  --stack-gap-normal: 1rem;
+  --stack-gap-spacious: 1.5rem;
+  --stack-padding-condensed: 0.5rem;
+  --stack-padding-normal: 1rem;
+  --base-text-weight-normal: 400;
+  --base-text-weight-medium: 500;
+  --base-text-weight-semibold: 600;
+  --text-body-size-small: 0.75rem;
+  --text-body-size-medium: 0.875rem;
+  --text-body-size-large: 1rem;
+  --text-caption-size: 0.75rem;
+  --text-codeBlock-size: 0.8125rem;
+  --text-title-size-small: 1rem;
+  --text-title-size-medium: 1.25rem;
+  --text-title-size-large: 2rem;
+  --base-duration-100: 100ms;
+  --base-duration-200: 200ms;
+  --base-easing-easeOut: cubic-bezier(0.3, 0.8, 0.6, 1);
+  --octicon-alert: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575Zm1.763.707a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368Zm.53 3.996v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z'/%3E%3C/svg%3E");
+  --octicon-info: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.5 7.75A.75.75 0 0 1 7.25 7h1a.75.75 0 0 1 .75.75v2.75h.25a.75.75 0 0 1 0 1.5h-2a.75.75 0 0 1 0-1.5h.25v-2h-.25a.75.75 0 0 1-.75-.75ZM8 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z'/%3E%3C/svg%3E");
+  --octicon-x-circle: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2.344 2.343h-.001a8 8 0 0 1 11.314 11.314A8.002 8.002 0 0 1 .234 10.089a8 8 0 0 1 2.11-7.746Zm1.06 10.253a6.5 6.5 0 1 0 9.108-9.275 6.5 6.5 0 0 0-9.108 9.275ZM6.03 4.97 8 6.94l1.97-1.97a.749.749 0 0 1 1.275.326.749.749 0 0 1-.215.734L9.06 8l1.97 1.97a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215L8 9.06l-1.97 1.97a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734L6.94 8 4.97 6.03a.751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018Z'/%3E%3C/svg%3E");
+  --octicon-check-circle: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm1.5 0a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Zm10.28-1.72-4.5 4.5a.75.75 0 0 1-1.06 0l-2-2a.751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018l1.47 1.47 3.97-3.97a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042Z'/%3E%3C/svg%3E");
+  --octicon-search: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M10.68 11.74a6 6 0 0 1-7.922-8.982 6 6 0 0 1 8.982 7.922l3.04 3.04a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215ZM11.5 7a4.499 4.499 0 1 0-8.997 0A4.499 4.499 0 0 0 11.5 7Z'/%3E%3C/svg%3E");
+  --bgColor-default: #ffffff;
+  --bgColor-muted: #f6f8fa;
+  --bgColor-inset: #f6f8fa;
+  --bgColor-emphasis: #25292e;
+  --bgColor-disabled: #eff2f5;
+  --bgColor-transparent: #ffffff00;
+  --bgColor-neutral-muted: #818b981f;
+  --bgColor-neutral-emphasis: #59636e;
+  --bgColor-accent-muted: #ddf4ff;
+  --bgColor-accent-emphasis: #0969da;
+  --bgColor-success-muted: #dafbe1;
+  --bgColor-success-emphasis: #1f883d;
+  --bgColor-attention-muted: #fff8c5;
+  --bgColor-attention-emphasis: #9a6700;
+  --bgColor-danger-muted: #ffebe9;
+  --bgColor-danger-emphasis: #cf222e;
+  --bgColor-done-muted: #fbefff;
+  --bgColor-done-emphasis: #8250df;
+  --bgColor-severe-muted: #fff1e5;
+  --bgColor-severe-emphasis: #bc4c00;
+  --fgColor-default: #1f2328;
+  --fgColor-muted: #59636e;
+  --fgColor-onEmphasis: #ffffff;
+  --fgColor-disabled: #818b98;
+  --fgColor-link: #0969da;
+  --fgColor-neutral: #59636e;
+  --fgColor-accent: #0969da;
+  --fgColor-success: #1a7f37;
+  --fgColor-attention: #9a6700;
+  --fgColor-danger: #d1242f;
+  --fgColor-done: #8250df;
+  --fgColor-severe: #bc4c00;
+  --borderColor-default: #d1d9e0;
+  --borderColor-muted: #d1d9e0b3;
+  --borderColor-emphasis: #818b98;
+  --borderColor-translucent: #1f232826;
+  --borderColor-disabled: #818b981a;
+  --borderColor-neutral-emphasis: #59636e;
+  --borderColor-accent-muted: #54aeff66;
+  --borderColor-accent-emphasis: #0969da;
+  --borderColor-success-muted: #4ac26b66;
+  --borderColor-success-emphasis: #1a7f37;
+  --borderColor-attention-muted: #d4a72c66;
+  --borderColor-attention-emphasis: #9a6700;
+  --borderColor-danger-muted: #ff818266;
+  --borderColor-danger-emphasis: #cf222e;
+  --borderColor-done-muted: #c297ff66;
+  --borderColor-done-emphasis: #8250df;
+  --borderColor-severe-muted: #fb8f4466;
+  --borderColor-severe-emphasis: #bc4c00;
+  --button-default-bgColor-rest: #f6f8fa;
+  --button-default-bgColor-hover: #eff2f5;
+  --button-default-bgColor-active: #e6eaef;
+  --button-default-bgColor-selected: #e6eaef;
+  --button-default-borderColor-rest: #d1d9e0;
+  --button-default-borderColor-hover: #d1d9e0;
+  --button-default-borderColor-active: #d1d9e0;
+  --button-default-borderColor-disabled: #818b981a;
+  --button-default-fgColor-rest: #25292e;
+  --button-default-shadow-resting: 0 1px 0 0 #1f23280a;
+  --button-primary-bgColor-rest: #1f883d;
+  --button-primary-bgColor-hover: #1c8139;
+  --button-primary-bgColor-active: #197935;
+  --button-primary-bgColor-disabled: #95d8a6;
+  --button-primary-borderColor-rest: #1f232826;
+  --button-primary-borderColor-hover: #1f232826;
+  --button-primary-borderColor-active: #1f232826;
+  --button-primary-borderColor-disabled: #95d8a6;
+  --button-primary-fgColor-rest: #ffffff;
+  --button-primary-fgColor-disabled: #ffffffcc;
+  --button-primary-iconColor-rest: #ffffffcc;
+  --button-danger-bgColor-rest: #f6f8fa;
+  --button-danger-bgColor-hover: #cf222e;
+  --button-danger-bgColor-active: #a40e26;
+  --button-danger-fgColor-rest: #d1242f;
+  --button-danger-fgColor-hover: #ffffff;
+  --button-danger-fgColor-active: #ffffff;
+  --button-danger-fgColor-disabled: #d1242f80;
+  --button-danger-iconColor-rest: #d1242f;
+  --button-danger-iconColor-hover: #ffffff;
+  --button-invisible-bgColor-rest: #ffffff00;
+  --button-invisible-bgColor-hover: #818b981a;
+  --button-invisible-bgColor-active: #818b9826;
+  --button-invisible-fgColor-rest: #25292e;
+  --button-invisible-fgColor-hover: #25292e;
+  --button-invisible-iconColor-rest: #59636e;
+  --button-invisible-iconColor-hover: #59636e;
+  --control-bgColor-rest: #f6f8fa;
+  --control-bgColor-hover: #eff2f5;
+  --control-bgColor-active: #e6eaef;
+  --control-bgColor-disabled: #eff2f5;
+  --control-bgColor-selected: #f6f8fa;
+  --control-borderColor-rest: #d1d9e0;
+  --control-borderColor-emphasis: #818b98;
+  --control-borderColor-disabled: #818b981a;
+  --control-borderColor-danger: #cf222e;
+  --control-fgColor-rest: #25292e;
+  --control-fgColor-placeholder: #59636e;
+  --control-fgColor-disabled: #818b98;
+  --control-iconColor-rest: #59636e;
+  --control-checked-bgColor-rest: #0969da;
+  --control-transparent-bgColor-hover: #818b981a;
+  --control-transparent-bgColor-active: #818b9826;
+  --control-transparent-bgColor-selected: #818b9826;
+  --counter-bgColor-muted: #818b981f;
+  --counter-bgColor-emphasis: #59636e;
+  --counter-borderColor: #ffffff00;
+  --focus-outlineColor: #0969da;
+  --selection-bgColor: #0969da33;
+  --header-bgColor: #25292e;
+  --header-fgColor-default: #ffffffb3;
+  --header-fgColor-logo: #ffffff;
+  --header-borderColor-divider: #818b98;
+  --underlineNav-borderColor-active: #fd8c73;
+  --underlineNav-borderColor-hover: #d1d9e0b3;
+  --underlineNav-iconColor-rest: #59636e;
+  --diffBlob-additionLine-bgColor: #dafbe1;
+  --diffBlob-additionWord-bgColor: #aceebb;
+  --diffBlob-deletionLine-bgColor: #ffebe9;
+  --diffBlob-deletionWord-bgColor: #ffcecb;
+  --overlay-bgColor: #ffffff;
+  --overlay-borderColor: #d1d9e080;
+  --overlay-backdrop-bgColor: #c8d1da66;
+  --shadow-resting-xsmall: 0 1px 1px 0 #1f23280d;
+  --shadow-resting-small: 0 1px 1px 0 #1f23280a, 0 1px 2px 0 #1f232808;
+  --shadow-resting-medium: 0 1px 1px 0 #25292e1a, 0 3px 6px 0 #25292e1f;
+  --shadow-floating-small: 0 0 0 1px #d1d9e040, 0 6px 12px -3px #25292e0a, 0 6px 18px 0 #25292e1f;
+  --shadow-floating-medium: 0 0 0 1px #d1d9e000, 0 8px 16px -4px #25292e14, 0 4px 32px -4px #25292e14, 0 24px 48px -12px #25292e14, 0 48px 96px -24px #25292e14;
+  --shadow-floating-large: 0 0 0 1px #d1d9e000, 0 40px 80px 0 #25292e3d;
+  --shadow-inset: inset 0 1px 0 0 #1f23280a;
+  --progressBar-track-bgColor: #d1d9e0;
+  --progressBar-bgColor-accent: #0969da;
+  --progressBar-bgColor-success: #1f883d;
+  --tooltip-bgColor: #25292e;
+  --tooltip-fgColor: #ffffff;
+  color-scheme: light;
+}
+@media screen and (prefers-color-scheme: dark) {
+  :root:not([data-color-mode="light"]) {
+    --bgColor-default: #0d1117;
+    --bgColor-muted: #151b23;
+    --bgColor-inset: #010409;
+    --bgColor-emphasis: #3d444d;
+    --bgColor-disabled: #212830;
+    --bgColor-transparent: #00000000;
+    --bgColor-neutral-muted: #656c7633;
+    --bgColor-neutral-emphasis: #656c76;
+    --bgColor-accent-muted: #388bfd1a;
+    --bgColor-accent-emphasis: #1f6feb;
+    --bgColor-success-muted: #2ea04326;
+    --bgColor-success-emphasis: #238636;
+    --bgColor-attention-muted: #bb800926;
+    --bgColor-attention-emphasis: #9e6a03;
+    --bgColor-danger-muted: #f851491a;
+    --bgColor-danger-emphasis: #da3633;
+    --bgColor-done-muted: #ab7df826;
+    --bgColor-done-emphasis: #8957e5;
+    --bgColor-severe-muted: #db6d281a;
+    --bgColor-severe-emphasis: #bd561d;
+    --fgColor-default: #f0f6fc;
+    --fgColor-muted: #9198a1;
+    --fgColor-onEmphasis: #ffffff;
+    --fgColor-disabled: #656c76;
+    --fgColor-link: #4493f8;
+    --fgColor-neutral: #9198a1;
+    --fgColor-accent: #4493f8;
+    --fgColor-success: #3fb950;
+    --fgColor-attention: #d29922;
+    --fgColor-danger: #f85149;
+    --fgColor-done: #ab7df8;
+    --fgColor-severe: #db6d28;
+    --borderColor-default: #3d444d;
+    --borderColor-muted: #3d444db3;
+    --borderColor-emphasis: #656c76;
+    --borderColor-translucent: #ffffff26;
+    --borderColor-disabled: #656c761a;
+    --borderColor-neutral-emphasis: #656c76;
+    --borderColor-accent-muted: #388bfd66;
+    --borderColor-accent-emphasis: #1f6feb;
+    --borderColor-success-muted: #2ea04366;
+    --borderColor-success-emphasis: #238636;
+    --borderColor-attention-muted: #bb800966;
+    --borderColor-attention-emphasis: #9e6a03;
+    --borderColor-danger-muted: #f8514966;
+    --borderColor-danger-emphasis: #da3633;
+    --borderColor-done-muted: #ab7df866;
+    --borderColor-done-emphasis: #8957e5;
+    --borderColor-severe-muted: #db6d2866;
+    --borderColor-severe-emphasis: #bd561d;
+    --button-default-bgColor-rest: #212830;
+    --button-default-bgColor-hover: #262c36;
+    --button-default-bgColor-active: #2a313c;
+    --button-default-bgColor-selected: #2a313c;
+    --button-default-borderColor-rest: #3d444d;
+    --button-default-borderColor-hover: #3d444d;
+    --button-default-borderColor-active: #3d444d;
+    --button-default-borderColor-disabled: #656c761a;
+    --button-default-fgColor-rest: #f0f6fc;
+    --button-default-shadow-resting: 0 0 0 0 #00000000;
+    --button-primary-bgColor-rest: #238636;
+    --button-primary-bgColor-hover: #29903b;
+    --button-primary-bgColor-active: #2e9a40;
+    --button-primary-bgColor-disabled: #105823;
+    --button-primary-borderColor-rest: #ffffff26;
+    --button-primary-borderColor-hover: #ffffff26;
+    --button-primary-borderColor-active: #ffffff26;
+    --button-primary-borderColor-disabled: #105823;
+    --button-primary-fgColor-rest: #ffffff;
+    --button-primary-fgColor-disabled: #ffffff66;
+    --button-primary-iconColor-rest: #ffffff;
+    --button-danger-bgColor-rest: #212830;
+    --button-danger-bgColor-hover: #b62324;
+    --button-danger-bgColor-active: #da3633;
+    --button-danger-fgColor-rest: #fa5e55;
+    --button-danger-fgColor-hover: #ffffff;
+    --button-danger-fgColor-active: #ffffff;
+    --button-danger-fgColor-disabled: #f8514980;
+    --button-danger-iconColor-rest: #fa5e55;
+    --button-danger-iconColor-hover: #ffffff;
+    --button-invisible-bgColor-rest: #00000000;
+    --button-invisible-bgColor-hover: #656c7633;
+    --button-invisible-bgColor-active: #656c7640;
+    --button-invisible-fgColor-rest: #f0f6fc;
+    --button-invisible-fgColor-hover: #f0f6fc;
+    --button-invisible-iconColor-rest: #9198a1;
+    --button-invisible-iconColor-hover: #9198a1;
+    --control-bgColor-rest: #212830;
+    --control-bgColor-hover: #262c36;
+    --control-bgColor-active: #2a313c;
+    --control-bgColor-disabled: #212830;
+    --control-bgColor-selected: #212830;
+    --control-borderColor-rest: #3d444d;
+    --control-borderColor-emphasis: #656c76;
+    --control-borderColor-disabled: #656c761a;
+    --control-borderColor-danger: #da3633;
+    --control-fgColor-rest: #f0f6fc;
+    --control-fgColor-placeholder: #9198a1;
+    --control-fgColor-disabled: #656c76;
+    --control-iconColor-rest: #9198a1;
+    --control-checked-bgColor-rest: #1f6feb;
+    --control-transparent-bgColor-hover: #656c7633;
+    --control-transparent-bgColor-active: #656c7640;
+    --control-transparent-bgColor-selected: #656c7633;
+    --counter-bgColor-muted: #656c7633;
+    --counter-bgColor-emphasis: #656c76;
+    --counter-borderColor: #00000000;
+    --focus-outlineColor: #1f6feb;
+    --selection-bgColor: #1f6febb3;
+    --header-bgColor: #151b23f2;
+    --header-fgColor-default: #ffffffb3;
+    --header-fgColor-logo: #f0f6fc;
+    --header-borderColor-divider: #656c76;
+    --underlineNav-borderColor-active: #f78166;
+    --underlineNav-borderColor-hover: #3d444db3;
+    --underlineNav-iconColor-rest: #9198a1;
+    --diffBlob-additionLine-bgColor: #2ea04326;
+    --diffBlob-additionWord-bgColor: #2ea04366;
+    --diffBlob-deletionLine-bgColor: #f851491a;
+    --diffBlob-deletionWord-bgColor: #f8514966;
+    --overlay-bgColor: #010409;
+    --overlay-borderColor: #3d444db3;
+    --overlay-backdrop-bgColor: #21283066;
+    --shadow-resting-xsmall: 0 1px 1px 0 #010409cc;
+    --shadow-resting-small: 0 1px 1px 0 #01040999, 0 1px 3px 0 #01040999;
+    --shadow-resting-medium: 0 1px 1px 0 #01040966, 0 3px 6px 0 #010409cc;
+    --shadow-floating-small: 0 0 0 1px #3d444d, 0 6px 12px -3px #01040966, 0 6px 18px 0 #01040966;
+    --shadow-floating-medium: 0 0 0 1px #3d444d, 0 8px 16px -4px #01040966, 0 4px 32px -4px #01040966, 0 24px 48px -12px #01040966, 0 48px 96px -24px #01040966;
+    --shadow-floating-large: 0 0 0 1px #3d444d, 0 24px 48px 0 #010409;
+    --shadow-inset: inset 0 1px 0 0 #0104093d;
+    --progressBar-track-bgColor: #3d444d;
+    --progressBar-bgColor-accent: #1f6feb;
+    --progressBar-bgColor-success: #238636;
+    --tooltip-bgColor: #3d444d;
+    --tooltip-fgColor: #ffffff;
+    color-scheme: dark;
+  }
+}
+@media screen {
+  :root[data-color-mode="dark"] {
+    --bgColor-default: #0d1117;
+    --bgColor-muted: #151b23;
+    --bgColor-inset: #010409;
+    --bgColor-emphasis: #3d444d;
+    --bgColor-disabled: #212830;
+    --bgColor-transparent: #00000000;
+    --bgColor-neutral-muted: #656c7633;
+    --bgColor-neutral-emphasis: #656c76;
+    --bgColor-accent-muted: #388bfd1a;
+    --bgColor-accent-emphasis: #1f6feb;
+    --bgColor-success-muted: #2ea04326;
+    --bgColor-success-emphasis: #238636;
+    --bgColor-attention-muted: #bb800926;
+    --bgColor-attention-emphasis: #9e6a03;
+    --bgColor-danger-muted: #f851491a;
+    --bgColor-danger-emphasis: #da3633;
+    --bgColor-done-muted: #ab7df826;
+    --bgColor-done-emphasis: #8957e5;
+    --bgColor-severe-muted: #db6d281a;
+    --bgColor-severe-emphasis: #bd561d;
+    --fgColor-default: #f0f6fc;
+    --fgColor-muted: #9198a1;
+    --fgColor-onEmphasis: #ffffff;
+    --fgColor-disabled: #656c76;
+    --fgColor-link: #4493f8;
+    --fgColor-neutral: #9198a1;
+    --fgColor-accent: #4493f8;
+    --fgColor-success: #3fb950;
+    --fgColor-attention: #d29922;
+    --fgColor-danger: #f85149;
+    --fgColor-done: #ab7df8;
+    --fgColor-severe: #db6d28;
+    --borderColor-default: #3d444d;
+    --borderColor-muted: #3d444db3;
+    --borderColor-emphasis: #656c76;
+    --borderColor-translucent: #ffffff26;
+    --borderColor-disabled: #656c761a;
+    --borderColor-neutral-emphasis: #656c76;
+    --borderColor-accent-muted: #388bfd66;
+    --borderColor-accent-emphasis: #1f6feb;
+    --borderColor-success-muted: #2ea04366;
+    --borderColor-success-emphasis: #238636;
+    --borderColor-attention-muted: #bb800966;
+    --borderColor-attention-emphasis: #9e6a03;
+    --borderColor-danger-muted: #f8514966;
+    --borderColor-danger-emphasis: #da3633;
+    --borderColor-done-muted: #ab7df866;
+    --borderColor-done-emphasis: #8957e5;
+    --borderColor-severe-muted: #db6d2866;
+    --borderColor-severe-emphasis: #bd561d;
+    --button-default-bgColor-rest: #212830;
+    --button-default-bgColor-hover: #262c36;
+    --button-default-bgColor-active: #2a313c;
+    --button-default-bgColor-selected: #2a313c;
+    --button-default-borderColor-rest: #3d444d;
+    --button-default-borderColor-hover: #3d444d;
+    --button-default-borderColor-active: #3d444d;
+    --button-default-borderColor-disabled: #656c761a;
+    --button-default-fgColor-rest: #f0f6fc;
+    --button-default-shadow-resting: 0 0 0 0 #00000000;
+    --button-primary-bgColor-rest: #238636;
+    --button-primary-bgColor-hover: #29903b;
+    --button-primary-bgColor-active: #2e9a40;
+    --button-primary-bgColor-disabled: #105823;
+    --button-primary-borderColor-rest: #ffffff26;
+    --button-primary-borderColor-hover: #ffffff26;
+    --button-primary-borderColor-active: #ffffff26;
+    --button-primary-borderColor-disabled: #105823;
+    --button-primary-fgColor-rest: #ffffff;
+    --button-primary-fgColor-disabled: #ffffff66;
+    --button-primary-iconColor-rest: #ffffff;
+    --button-danger-bgColor-rest: #212830;
+    --button-danger-bgColor-hover: #b62324;
+    --button-danger-bgColor-active: #da3633;
+    --button-danger-fgColor-rest: #fa5e55;
+    --button-danger-fgColor-hover: #ffffff;
+    --button-danger-fgColor-active: #ffffff;
+    --button-danger-fgColor-disabled: #f8514980;
+    --button-danger-iconColor-rest: #fa5e55;
+    --button-danger-iconColor-hover: #ffffff;
+    --button-invisible-bgColor-rest: #00000000;
+    --button-invisible-bgColor-hover: #656c7633;
+    --button-invisible-bgColor-active: #656c7640;
+    --button-invisible-fgColor-rest: #f0f6fc;
+    --button-invisible-fgColor-hover: #f0f6fc;
+    --button-invisible-iconColor-rest: #9198a1;
+    --button-invisible-iconColor-hover: #9198a1;
+    --control-bgColor-rest: #212830;
+    --control-bgColor-hover: #262c36;
+    --control-bgColor-active: #2a313c;
+    --control-bgColor-disabled: #212830;
+    --control-bgColor-selected: #212830;
+    --control-borderColor-rest: #3d444d;
+    --control-borderColor-emphasis: #656c76;
+    --control-borderColor-disabled: #656c761a;
+    --control-borderColor-danger: #da3633;
+    --control-fgColor-rest: #f0f6fc;
+    --control-fgColor-placeholder: #9198a1;
+    --control-fgColor-disabled: #656c76;
+    --control-iconColor-rest: #9198a1;
+    --control-checked-bgColor-rest: #1f6feb;
+    --control-transparent-bgColor-hover: #656c7633;
+    --control-transparent-bgColor-active: #656c7640;
+    --control-transparent-bgColor-selected: #656c7633;
+    --counter-bgColor-muted: #656c7633;
+    --counter-bgColor-emphasis: #656c76;
+    --counter-borderColor: #00000000;
+    --focus-outlineColor: #1f6feb;
+    --selection-bgColor: #1f6febb3;
+    --header-bgColor: #151b23f2;
+    --header-fgColor-default: #ffffffb3;
+    --header-fgColor-logo: #f0f6fc;
+    --header-borderColor-divider: #656c76;
+    --underlineNav-borderColor-active: #f78166;
+    --underlineNav-borderColor-hover: #3d444db3;
+    --underlineNav-iconColor-rest: #9198a1;
+    --diffBlob-additionLine-bgColor: #2ea04326;
+    --diffBlob-additionWord-bgColor: #2ea04366;
+    --diffBlob-deletionLine-bgColor: #f851491a;
+    --diffBlob-deletionWord-bgColor: #f8514966;
+    --overlay-bgColor: #010409;
+    --overlay-borderColor: #3d444db3;
+    --overlay-backdrop-bgColor: #21283066;
+    --shadow-resting-xsmall: 0 1px 1px 0 #010409cc;
+    --shadow-resting-small: 0 1px 1px 0 #01040999, 0 1px 3px 0 #01040999;
+    --shadow-resting-medium: 0 1px 1px 0 #01040966, 0 3px 6px 0 #010409cc;
+    --shadow-floating-small: 0 0 0 1px #3d444d, 0 6px 12px -3px #01040966, 0 6px 18px 0 #01040966;
+    --shadow-floating-medium: 0 0 0 1px #3d444d, 0 8px 16px -4px #01040966, 0 4px 32px -4px #01040966, 0 24px 48px -12px #01040966, 0 48px 96px -24px #01040966;
+    --shadow-floating-large: 0 0 0 1px #3d444d, 0 24px 48px 0 #010409;
+    --shadow-inset: inset 0 1px 0 0 #0104093d;
+    --progressBar-track-bgColor: #3d444d;
+    --progressBar-bgColor-accent: #1f6feb;
+    --progressBar-bgColor-success: #238636;
+    --tooltip-bgColor: #3d444d;
+    --tooltip-fgColor: #ffffff;
+    color-scheme: dark;
+  }
+}

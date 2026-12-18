@@ -30,7 +30,8 @@
     const t = document.createElement('div');
     t.className = `toast ${kind}`;
     const items = (lines || []).filter((l) => l && l.Text !== '').map((l) => typeof l === 'string' ? `<li>${esc(l)}</li>` : `<li class="${l.Level === 'warn' ? 'w' : ''}">${esc(l.Text)}</li>`);
-    t.innerHTML = `<div class="tt">${esc(title)}</div>${items.length ? `<ul>${items.join('')}</ul>` : ''}`;
+    const ic = { ok: 'check-circle', warn: 'alert', error: 'x-circle' }[kind] || 'info';
+    t.innerHTML = `<div class="ti">${V.icon(ic)}</div><div class="tc"><div class="tt">${esc(title)}</div>${items.length ? `<ul>${items.join('')}</ul>` : ''}</div>`;
     $('#toasts').appendChild(t);
     const hasWarn = (lines || []).some((l) => l && l.Level === 'warn');
     setTimeout(() => t.remove(), hasWarn || kind === 'error' ? Math.max(ms, 15000) : ms);
@@ -56,9 +57,9 @@
   function isoMinutes(p) { const m = /PT(?:(\d+)H)?(?:(\d+)M)?/.exec(p || ''); return m ? (+(m[1] || 0)) * 60 + (+(m[2] || 0)) : null; }
 
   // ---- 同期の制御（上のパネル） ----
-  const JOBCODE = { Active: ['有効', 'b-ok'], Paused: ['一時停止中', 'b-warn'], Quarantine: ['隔離', 'b-error'], NotRun: ['未実行', 'b-plain'], NotConfigured: ['未構成', 'b-plain'] };
-  const LAST = { Succeeded: ['成功', 'b-ok'], Failed: ['失敗', 'b-error'], Warning: ['警告', 'b-warn'], Reset: ['リセット直後', 'b-plain'], InProgress: ['実行中', 'b-info'] };
-  const STAGE = { Staging: ['ステージング中', 'b-warn'], Published: ['反映済み', 'b-ok'], Undone: ['取り消し済み', 'b-plain'] };
+  const JOBCODE = { Active: ['有効', 'b-ok fill'], Paused: ['一時停止中', 'b-warn fill'], Quarantine: ['隔離', 'b-error fill'], NotRun: ['未実行', 'b-plain'], NotConfigured: ['未構成', 'b-plain'] };
+  const LAST = { Succeeded: ['成功', 'b-ok'], Failed: ['失敗', 'b-error fill'], Warning: ['警告', 'b-warn'], Reset: ['リセット直後', 'b-plain'], InProgress: ['実行中', 'b-info'] };
+  const STAGE = { Staging: ['ステージング中', 'b-warn fill'], Published: ['反映済み', 'b-ok fill'], Undone: ['取り消し済み', 'b-plain'] };
   const badge = (pair, fallback) => `<span class="badge ${(pair || [])[1] || 'b-plain'}">${esc((pair || [])[0] || fallback || '—')}</span>`;
 
   async function loadStatus() {
@@ -86,7 +87,7 @@
         : (j.lastState ? badge(LAST[j.lastState], j.lastState) : '<span class="faint">—</span>');
       $('#last-run').innerHTML = last + (j.lastError ? ` <span class="err" title="${esc(j.lastError)}">エラーあり</span>` : '');
       $('#last-run').title = j.lastError || '';
-      $('#quarantine').innerHTML = j.quarantine ? `<span class="badge b-error">${esc(j.quarantine)}</span>` : '<span class="muted">なし</span>';
+      $('#quarantine').innerHTML = j.quarantine ? `<span class="badge b-error fill">${esc(j.quarantine)}</span>` : '<span class="muted">なし</span>';
     }
     const sg = st.staging;
     if (!sg || !sg.sameJob) $('#staging').innerHTML = '<span class="muted">していない</span>';
@@ -474,7 +475,7 @@
     $('#unit-run').disabled = running; $('#run-start').disabled = running;
     $$('.ctl-actions [data-action]').forEach((b) => { if (running) b.disabled = true; });
     if (j.kind === 'user') {
-      $('#unit-prog').innerHTML = running ? `<span class="spinner"></span> ${esc((j.progress && j.progress.Phase) || '評価しています')}${j.progress && j.progress.AttrTotal ? `（属性 ${j.progress.AttrDone} / ${j.progress.AttrTotal}）` : ''}` : '';
+      $('#unit-prog').innerHTML = running ? `<span class="spinner"></span>&nbsp;${esc((j.progress && j.progress.Phase) || '評価しています')}${j.progress && j.progress.AttrTotal ? `（属性 ${j.progress.AttrDone} / ${j.progress.AttrTotal}）` : ''}` : '';
       if (j.state === 'done') renderUnit(j);
       else if (j.state === 'error') $('#unit-result').innerHTML = `<div class="ur"><div class="err">${esc(j.error)}</div></div>`;
     } else {
@@ -513,16 +514,19 @@
     box.dataset.id = j.id;
     const s = r.summary;
     box.innerHTML = `<div class="run-sum">
-        <div class="run-links" style="margin-top:0">
+        <div class="run-links">
           <span class="muted">${esc(V.fmtTime(j.endedAt))} に作成。AD のユーザー ${s.Users} 人、ルールの変更 ${r.schemaChanges} 件。parseExpression: API ${s.Api} 回、キャッシュ ${s.CacheHits} 回。${s.ElapsedSec} 秒</span>
-          <a href="${esc(r.reportUrl)}" target="_blank" rel="noopener">レポートを新しいタブで開く</a>
-          <a href="${esc(r.reportUrl.replace(/\.html$/, '.json'))}" target="_blank" rel="noopener">JSON</a>
-          <a href="${esc(r.reportUrl.replace(/\.html$/, '.csv'))}" target="_blank" rel="noopener">CSV</a>
+          <span class="spacer"></span>
+          <a href="${esc(r.reportUrl)}" target="_blank" rel="noopener">${V.icon('link-external')}レポートを新しいタブで開く</a>
+          <a href="${esc(r.reportUrl.replace(/\.html$/, '.json'))}" target="_blank" rel="noopener">${V.icon('download')}JSON</a>
+          <a href="${esc(r.reportUrl.replace(/\.html$/, '.csv'))}" target="_blank" rel="noopener">${V.icon('download')}CSV</a>
         </div>
         ${(r.warnings || []).length ? `<ul class="warnings" style="margin-top:8px">${[].concat(r.warnings).map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
-        <div class="muted small" style="margin-top:6px">保存先: ${esc(r.htmlPath)}</div>
+        <div class="muted small" style="margin-top:4px">保存先: ${esc(r.htmlPath)}</div>
       </div>
       <iframe class="report-frame" src="${esc(r.reportUrl)}" title="差分のレポート"></iframe>`;
+    const fr = box.querySelector('.report-frame');
+    fr.addEventListener('load', () => { try { V.applyColorMode(V.getColorMode(), fr.contentDocument); } catch { /* 開けないときはそのまま */ } });
   }
 
   // ---- タブ ----
@@ -532,7 +536,24 @@
   }
 
   // ---- 初期化 ----
+  // 表示の色の切り替え（自動 → ライト → ダーク）
+  const MODES = { auto: ['device-desktop', '表示の色: OS の設定に合わせる'], light: ['sun', '表示の色: ライト'], dark: ['moon', '表示の色: ダーク'] };
+  function renderMode() {
+    const m = V.getColorMode(), b = $('#btn-mode');
+    b.dataset.icon = MODES[m][0]; b.title = MODES[m][1] + '（押すと切り替え）'; b.setAttribute('aria-label', b.title);
+    V.fillIcons(b.parentNode);
+    $$('.report-frame').forEach((f) => { try { V.applyColorMode(m, f.contentDocument); } catch { /* なし */ } });
+  }
+  function cycleMode() {
+    const order = ['auto', 'light', 'dark'];
+    V.setColorMode(order[(order.indexOf(V.getColorMode()) + 1) % order.length]);
+    renderMode();
+  }
+
   function bind() {
+    V.fillIcons(document);
+    renderMode();
+    $('#btn-mode').addEventListener('click', cycleMode);
     $$('.ctl-actions [data-action]').forEach((b) => b.addEventListener('click', () => openAction(b.dataset.action)));
     $('#btn-refresh').addEventListener('click', () => { loadStatus(); loadMappings(); });
     $('#btn-exit').addEventListener('click', openExit);

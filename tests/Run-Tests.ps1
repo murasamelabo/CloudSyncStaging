@@ -514,6 +514,9 @@ Test-It '全件の差分で HTML も書き出す。データは埋め込み、�
     Assert-True ($html -match '<script id="css-data" type="application/json">') 'データのブロック'
     Assert-True ($html -match 'Sales \(staged\)') '差分のデータ'
     Assert-True ($html -notmatch 'diff-work') '作業フォルダーのパスを埋め込まない'
+    Assert-True ($html -match '--bgColor-default: #ffffff' -and $html -match ':root\[data-color-mode="dark"\]') 'Primer のトークン（ライトとダーク）を埋め込む'
+    Assert-True ($html -match 'const CssOcticons') 'アイコンを埋め込む'
+    Assert-True ($html -notmatch '<link |<script src=|@import|url\(\s*["'']?https?:|src="https?:') '外部のファイルやネットワークを読み込まない'
 }
 Test-It 'Export-CssDiffReport: JSON から作り直す。値の </script> はエスケープする' {
     $j = Get-Content $script:Diff.JsonPath -Raw | ConvertFrom-Json -Depth 30
@@ -699,6 +702,10 @@ Start-CssWebUI -WorkspacePath '$($w -replace "'", "''")' -AdSnapshotPath '$($sna
         $js = & $send GET '/assets/builder.js'
         Assert-Equal 200 $js.Code '式ビルダーのスクリプト'
         Assert-True ($js.Text -match 'const CssBuilder') $js.Text.Substring(0, [math]::Min(80, $js.Text.Length))
+        $css = & $send GET '/assets/primer.css'
+        Assert-Equal 200 $css.Code 'Primer のトークン'
+        Assert-True ($css.Text -match '--fgColor-default:') 'primer.css の中身'
+        Assert-Equal 200 (& $send GET '/assets/octicons.js').Code 'アイコン'
         Assert-Equal 404 (& $send GET '/reports/state.json').Code 'レポートは決めた名前だけ'
         Assert-Equal 200 (& $send POST '/api/shutdown' @{ 'X-Css-Token' = $token } '{}').Code
         Assert-True ($proc.WaitForExit(30000)) '「終了」でサーバーが止まる'

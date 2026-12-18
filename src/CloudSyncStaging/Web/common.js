@@ -2,12 +2,12 @@
 'use strict';
 const CssView = (() => {
   const CATS = {
-    Create: { label: '新規作成', cls: 'c-create', tile: 't-create' },
-    Delete: { label: 'スコープ外になる（削除相当）', cls: 'c-delete', tile: 't-delete' },
-    Update: { label: '属性更新', cls: 'c-update', tile: 't-update' },
-    NoChange: { label: '変化なし', cls: 'c-same', tile: 't-same' },
-    OutOfScope: { label: 'スコープ外のまま', cls: 'c-out', tile: 't-out' },
-    Unknown: { label: '判定できない', cls: 'c-unknown', tile: 't-unknown' },
+    Create: { label: '新規作成', cls: 'c-create', tile: 't-create', icon: 'diff-added' },
+    Delete: { label: 'スコープ外になる（削除相当）', cls: 'c-delete', tile: 't-delete', icon: 'diff-removed' },
+    Update: { label: '属性更新', cls: 'c-update', tile: 't-update', icon: 'diff-modified' },
+    NoChange: { label: '変化なし', cls: 'c-same', tile: 't-same', icon: 'check' },
+    OutOfScope: { label: 'スコープ外のまま', cls: 'c-out', tile: 't-out', icon: 'circle-slash' },
+    Unknown: { label: '判定できない', cls: 'c-unknown', tile: 't-unknown', icon: 'question' },
   };
   const CAT_ORDER = ['Create', 'Delete', 'Update', 'NoChange', 'Unknown', 'OutOfScope'];
   const STATUS = {
@@ -17,7 +17,7 @@ const CssView = (() => {
     Same: ['同じ', 'c-same'],
     New: ['新規', 'c-create'],
     NoMapping: ['マッピングなし', 'b-plain'],
-    Error: ['エラー', 'b-error'],
+    Error: ['エラー', 'b-error fill'],
   };
   const JOIN = {
     SourceAnchor: 'ソースアンカーで一致',
@@ -38,6 +38,34 @@ const CssView = (() => {
   function esc(s) {
     return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
+  // Octicons（octicons.js の CssOcticons）を SVG にする
+  function icon(name, cls) {
+    const p = (typeof CssOcticons !== 'undefined' && CssOcticons[name]) || '';
+    return `<svg class="octicon${cls ? ' ' + cls : ''}" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">${p}</svg>`;
+  }
+  // data-icon="名前" の要素の先頭にアイコンを入れる
+  function fillIcons(root) {
+    (root || document).querySelectorAll('[data-icon]').forEach((el) => {
+      const old = el.querySelector(':scope > svg.octicon');
+      if (old) old.remove();
+      el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon));
+    });
+  }
+
+  // 表示の色（auto: OS の設定に合わせる、light、dark）。primer.css は html の data-color-mode を見る
+  const MODE_KEY = 'cloudsyncstaging-color-mode';
+  function getColorMode() {
+    try { const m = localStorage.getItem(MODE_KEY); return m === 'light' || m === 'dark' ? m : 'auto'; } catch { return 'auto'; }
+  }
+  function applyColorMode(mode, doc) {
+    const el = (doc || document).documentElement;
+    if (mode === 'light' || mode === 'dark') el.dataset.colorMode = mode; else delete el.dataset.colorMode;
+  }
+  function setColorMode(mode) {
+    try { if (mode === 'auto') localStorage.removeItem(MODE_KEY); else localStorage.setItem(MODE_KEY, mode); } catch { /* 保存できなくてもよい */ }
+    applyColorMode(mode);
+  }
+
   function arr(v) { return v == null ? [] : Array.isArray(v) ? v.map(String) : [String(v)]; }
   function sameVals(a, b) { const x = arr(a), y = arr(b); return x.length === y.length && x.every((v, i) => v === y[i]); }
 
@@ -187,5 +215,8 @@ const CssView = (() => {
       <div class="ch-body">${body}</div></div>`;
   }
 
-  return { CATS, CAT_ORDER, JOIN, esc, arr, sameVals, valsHtml, catBadge, statusBadge, entraBadge, fmtTime, scopeHtml, attrTableHtml, userDetailHtml, changeHtml, markDiff };
+  // 読み込んだときに保存してある表示の色を当てる（レポートは head で親の画面の色を先に当てている）
+  if (!document.documentElement.dataset.colorMode) applyColorMode(getColorMode());
+
+  return { CATS, CAT_ORDER, JOIN, icon, fillIcons, getColorMode, setColorMode, applyColorMode, esc, arr, sameVals, valsHtml, catBadge, statusBadge, entraBadge, fmtTime, scopeHtml, attrTableHtml, userDetailHtml, changeHtml, markDiff };
 })();
