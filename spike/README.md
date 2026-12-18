@@ -1,6 +1,7 @@
-# 開発ステップ1: parseExpression の検証
+# 開発ステップ1: parseExpression と同期の制御の検証
 
 Cloud Sync の同期ジョブに対して parseExpression が使えるか、どの権限が要るかを確かめる。
+あわせて、ステージングの流れ（一時停止 → ルールの変更 → 反映、または取り消し）を Graph で行えるかを確かめる。
 
 ## ドキュメントで分かったこと（2026-12-18 時点）
 
@@ -35,7 +36,8 @@ Cloud Sync の同期ジョブに対して parseExpression が使えるか、ど�
 
 ## 実機で確かめること
 
-[Test-ParseExpression.ps1](Test-ParseExpression.ps1) で次を確認する。
+[Test-ParseExpression.ps1](Test-ParseExpression.ps1)（読み取りと parseExpression だけ）で次を確認する。
+同期の制御（書き込み）は [SyncControl.ps1](SyncControl.ps1) と [Invoke-SyncTest.ps1](Invoke-SyncTest.ps1) で試す（「同期の制御の試験」を参照）。
 
 1. 権限: Synchronization.ReadWrite.All で通るか。読み取り系だけ（Synchronization.Read.All）で拒否されるか
 2. 基本動作: 属性参照、任意の関数（Join、IIF）、構文エラー、存在しない属性、複数値属性（proxyAddresses）
@@ -79,9 +81,36 @@ Microsoft Graph Command Line Tools は過去に同意したスコープもトー
 ./spike/Test-ParseExpression.ps1 -TenantId <ID> -ClientId <アプリID> -Scopes Synchronization.ReadWrite.All, Application.Read.All -UseDeviceCode
 ```
 
+### 同期の制御の試験
+
+**Graph に書き込む**（ジョブの再開・一時停止・restart、スキーマの PUT）。検証用テナントだけで使う。
+
+- 呼べる Graph の API は [SyncControl.ps1](SyncControl.ps1) の許可リストにあるものだけ。読み取りは構成とジョブ、スキーマ、
+  テンプレートの parseExpression、`/users` の一覧。書き込みは pause、start、restart（本文は `{"criteria":{}}` だけ）、スキーマの PUT
+- スキーマの PUT の前には、必ず現行のスキーマを `out/` に保存する。PUT の後は読み直して、送った式のまま保存されたかを確かめる
+- 書き込みの関数は `-WhatIf` と `-Confirm` に対応する（ConfirmImpact は High）。`-Force` で確認を省ける
+- AD には書き込まない
+
+```powershell
+# 通しの試験（ExtensionAttribute15 を変えて、反映と取り消しを restart で確かめる）
+./spike/Invoke-SyncTest.ps1 -TenantId <ID> -ClientId <アプリID>
+
+# Department の末尾に " (staged)" を付けて、反映と取り消しを start だけで確かめる
+./spike/Invoke-SyncTest.ps1 -TenantId <ID> -ClientId <アプリID> -Preset Department -Steps Status,Baseline,PutModified,Resume,Pause,Rollback,Resume,Final
+
+# 関数を個別に使う
+. ./spike/SyncControl.ps1
+Connect-CssGraph -TenantId <ID> -ClientId <アプリID>
+Find-CssJob
+Get-CssJobStatus
+Suspend-CssJob -WhatIf
+```
+
+途中で失敗したときは、スクリプトがジョブを一時停止し、スキーマを戻すコマンドを `out/sync-test-log.md` に書く。
+
 Zava には 2026-12-18 にアプリ登録「CloudSyncStaging permission test」（最初の名前は「CloudSyncStaging read-only permission test」）を作った。
 MOD Administrator が本人の分だけ同意した（組織の代理としての同意はしていない）。同意済みのスコープは
-Synchronization.Read.All、Application.Read.All、Synchronization.ReadWrite.All。検証が終わったら削除してよい。
+Synchronization.Read.All、Application.Read.All、Synchronization.ReadWrite.All、User.Read.All（同期の試験のときに追加）。検証が終わったら削除してよい。
 
 ## 実機の結果
 
@@ -197,12 +226,73 @@ Synchronization.Read.All、Application.Read.All、Synchronization.ReadWrite.All�
   Directory.* や Application.ReadWrite.* は入っていない
 - 拒否は 403 ではなく 401 で返る。ツールでは 401 を「権限不足（Synchronization.ReadWrite.All が要る）」として案内する
 - ドキュメントどおり、読み取り系の権限だけでは動かない。書き込みをしないことは、ツール側の許可リストで担保する
-- ツール全体では、Entra の現在値を読むためのスコープ（User.Read.All など）も別に要る。ここでは試していない
+- ツール全体では、Entra の現在値を読むためのスコープも別に要る。User.Read.All で足りた（6 を参照）
+
+### 2026-12-18 検証テナント Zava（同期の一時停止・再開とスキーマの更新）
+
+[SyncControl.ps1](SyncControl.ps1)（関数群）と [Invoke-SyncTest.ps1](Invoke-SyncTest.ps1)（通しの試験）で、
+ステージングの流れを実際のジョブで試した。対象はテスト用 OU の 3 人（cs-user01〜03、cs-user03 は無効）。
+ジョブの実行間隔は既定の 20 分（PT20M）。
+
+結果ファイル: `out/sync-test-log.md`（各段のジョブの状態、マッピングの式、Entra の値）、退避したスキーマ `out/schema-*-baseline.json` など（.gitignore 済み）
+
+**6. 同期の制御: どの操作も Graph でできた。停止中にルールを変えても、再開（start）だけで反映され、取り消しもできた**
+
+| 操作 | 結果 |
+| --- | --- |
+| `POST .../jobs/{id}/start` | 204。1 分ほどで実行が始まり、10〜20 秒で終わる。20 分の間隔は待たない |
+| `POST .../jobs/{id}/pause` | 204。status.code と schedule.state が Paused になる |
+| `PUT .../jobs/{id}/schema`（停止中） | 204。ジョブは Paused のまま |
+| 停止中に変えたルールの反映 | start だけで、再開後の最初の実行で 3 人全員に反映された。restart は要らない |
+| 取り消し（退避したスキーマを PUT） | start だけでも、restart でも、Entra の値が元に戻った |
+| `POST .../jobs/{id}/restart`、本文 `{"criteria":{}}` | 204。停止中のジョブに対しても実行が始まる（start は要らない） |
+| `GET /users?$filter=startswith(userPrincipalName,'cs-user')`（User.Read.All） | 200。department、employeeId、onPremisesExtensionAttributes、onPremisesLastSyncDateTime が読める |
+
+試験の流れ（3 回）:
+
+1. ExtensionAttribute15 を `Trim([extensionAttribute15])` から `Join("-", "css", Trim([employeeID]))` に変えた。
+   start、pause、PUT、start、pause、restart、pause、PUT で取り消し、restart、pause の順。
+   Entra の値は `css-E1001` などになり、取り消しで空に戻った。予測（parseExpression で評価した値）と一致した
+2. Department を `Join(" ", Trim([department]), "(staged)")` に変えた。PUT、start、pause、PUT で取り消し、start、pause。
+   **Entra の値は変わらなかった**（下の「マッピングの統合」が原因）
+3. 2 と同じ変更を、User 向けの object mapping 2 つの両方に入れて、同じ順で試した。
+   start だけで `営業部 (staged)` などになり（予測と一致）、取り消しの後の start だけで元に戻った
+
+**マッピングの統合: Entra のユーザーを作る object mapping は 2 つあり、両方を同じ式にする必要がある**
+
+- 同期ルールには、ターゲットが User の object mapping が 2 つある。`Provision Active Directory users`（user → User）と
+  `Provision Active Directory inetOrgPersons`（inetOrgPerson → User）。どちらも 137 件のマッピングを持ち、式はすべて同じ
+- users 側だけを変えて PUT すると、サービスは同じターゲット属性の 2 つの式を `Coalesce(inetOrgPersons 側の式, users 側の式)` にまとめ、
+  その式を両方に書き戻した（PUT の後の GET で確認）。元の式に値があれば元の値が使われるので、変更が効かない
+- 1 回目（ExtensionAttribute15）がうまくいったように見えたのは、AD に extensionAttribute15 がなく（Exchange のスキーマ拡張がない）、
+  元の式が空になって Coalesce の 2 番目が使われたため
+- 両方を同じ式にして PUT すると、送ったとおりに保存された（読み直して、全マッピングの式が送ったものと一致した）
+- ポータルの属性マッピングの画面はユーザーを 1 つの一覧で扱うので、ポータルは両方を同じように変えていると見られる（未確認）
+
+**そのほか気づいたこと**
+
+- 構成を作った直後の schedule.state は Disabled だった。pause の後は Paused になり、Disabled には戻らない
+- restart の直後の 1 分ほどは、status の最後の実行が state Failed、timeEnded `0001-01-01T00:00:00Z` になる。
+  リセットされた印で、実際の失敗ではない。画面に出すときは失敗と扱わない
+- 最初の start では、最初の実行が一度 Failed になり、約 20 秒後の再実行で成功して 3 人が作られた（原因は未調査）
+- スキーマを PUT した後の最初の実行では、値を変えていないオブジェクトも含めて全員が処理された（onPremisesLastSyncDateTime が更新された）。
+  スキーマを変えると、次の実行で全件が評価し直されると見られる。大きな環境では、反映後の最初の実行に時間がかかるはず
+- PUT するスキーマは GET したものから `@odata.*` のキーを除いたもの（id、version、synchronizationRules、directories）。
+  version は GET したときの値のまま送って通った。PUT のたびに version は新しい値になる
+- 停止したままにすると、その間の AD の変更（ルールと関係ないものも）は Entra に流れない。
+  停止からの経過時間を画面に出すという設計（CLAUDE.md）は、この点からも要る
 
 ### ツールの設計への反映
 
 - parseExpression は `templates/AD2AADProvisioning/schema/parseExpression` を使う。ジョブ用は使わない
 - サービスプリンシパルは `applicationTemplateId` で探す
-- 要求する委任スコープは Synchronization.ReadWrite.All と Application.Read.All（それに Entra の現在値を読むスコープ）
+- 要求する委任スコープは Synchronization.ReadWrite.All、Application.Read.All、User.Read.All
 - `%DomainFQDN%`、`%DomainNetBios%` はローカルで置き換えてから送る
 - 呼び出し回数が多いので、キャッシュと並列度の制御（429 が出たら待つ）を入れる
+- ユーザーのマッピングを変えるときは、ターゲットが User の object mapping（users と inetOrgPersons）すべてを同じ式にする。
+  式エディターでは 1 つのマッピングとして見せる
+- 変更後のスキーマを JSON で読み込んだとき、users と inetOrgPersons で式が違えば警告する。
+  差分の評価では、サービスと同じく `Coalesce(inetOrgPersons 側, users 側)` を実際の式として扱う
+- PUT の後は必ずスキーマを GET し直し、送った式のまま保存されたかを確かめる（`Set-CssSchema` が行う）
+- 反映は「PUT → start」で足りる。restart は選べるようにしてもよいが必須ではない
+- 取り消しは「退避したスキーマを PUT → start」。退避したスキーマは、PUT の前に毎回ファイルに保存する
