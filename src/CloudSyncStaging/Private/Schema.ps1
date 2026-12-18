@@ -119,10 +119,28 @@ function ConvertTo-CssSchemaModel {
         $warnings.Add("$t の式が object mapping ごとに違います（$(($order) -join '、')）。サービスと同じく Coalesce でまとめた式で評価します: $expr")
     }
 
+    # ソース（AD）のオブジェクトの属性（式ビルダーの候補）。User 向けの object mapping のソースのオブジェクトの属性をまとめる
+    $sourceAttributes = [ordered]@{}
+    $sourceDir = "$($rule['sourceDirectoryName'])"
+    if ($node['directories']) {
+        foreach ($dir in $node['directories'].AsArray()) {
+            if ("$($dir['name'])" -ne $sourceDir -or -not $dir['objects']) { continue }
+            foreach ($obj in $dir['objects'].AsArray()) {
+                if ($order -notcontains "$($obj['name'])" -or -not $obj['attributes']) { continue }
+                foreach ($a in $obj['attributes'].AsArray()) {
+                    $n = "$($a['name'])"
+                    if (-not $n -or $sourceAttributes.Contains($n)) { continue }
+                    $sourceAttributes[$n] = [pscustomobject]@{ Name = $n; Type = "$($a['type'])"; Multivalued = ("$($a['multivalued'])" -eq 'true') }
+                }
+            }
+        }
+    }
+
     [pscustomobject]@{
         Label           = $Label
         Json            = $Json
         Version         = "$($node['version'])"
+        SourceAttributes = @($sourceAttributes.Values | Sort-Object Name)
         ContainerFilter = $containers
         GroupFilter     = $groups
         ObjectMappings  = $objectMappings

@@ -111,6 +111,25 @@ function Get-CssCacheKey {
     [Convert]::ToHexString($hash)
 }
 
+function Resolve-CssErrorFunctionResult {
+    <#
+    .SYNOPSIS
+        Error 関数が選ばれた評価の結果を、エラーにする。
+        parseExpression は Error("…") を評価すると、失敗にせず、呼び出しごとに違う GUID を値として返す（2026-12-18 Zava で確認）。
+        式に Error( があり、結果が入力の値にない GUID 1 つなら、Error 関数が選ばれたとみなす（同期では、そのオブジェクトはエラーになる）
+    #>
+    param([Parameter(Mandatory)][string]$Expression, [object[]]$Properties, [Parameter(Mandatory)]$Result)
+    if (-not $Result.Ok -or @($Result.Values).Count -ne 1) { return $Result }
+    $noStrings = [regex]::Replace($Expression, '"(?:[^"\\]|\\.)*"', '""')
+    if ($noStrings -notmatch '(?<![A-Za-z0-9_])Error\s*\(') { return $Result }
+    $v = "$(@($Result.Values)[0])"
+    if ($v -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') { return $Result }
+    foreach ($p in @($Properties)) { if (@($p.value) -contains $v) { return $Result } }
+    $messages = @([regex]::Matches($Expression, '(?<![A-Za-z0-9_])Error\s*\(\s*"((?:[^"\\]|\\.)*)"\s*\)') | ForEach-Object { $_.Groups[1].Value -replace '\\(.)', '$1' } | Sort-Object -Unique)
+    $msg = if ($messages.Count -eq 1) { "Error 関数が選ばれました: $($messages[0])" } else { 'Error 関数が選ばれました' }
+    [pscustomobject]@{ Ok = $false; Values = @(); Error = "$msg（同期では、このオブジェクトはエラーになり、同期されません）"; By = $Result.By }
+}
+
 function Invoke-CssMappingEvaluation {
     <#
     .SYNOPSIS
@@ -152,6 +171,7 @@ function Invoke-CssMappingEvaluation {
             $script:CssParseCacheDirty = $true
             $result = [pscustomobject]@{ Ok = $r.Ok; Values = @($r.Values); Error = $r.Error; By = 'api' }
         }
+        $result = Resolve-CssErrorFunctionResult -Expression $expr -Properties $props -Result $result
     }
     $noFlow = $false
     if ($result.Ok -and @($result.Values).Count -eq 0) {

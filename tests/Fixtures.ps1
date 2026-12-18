@@ -69,7 +69,16 @@ function global:New-TSchema {
     )
     [ordered]@{
         '@odata.context'     = 'https://graph.microsoft.com/v1.0/$metadata#servicePrincipals(''x'')/synchronization/jobs(''y'')/schema/$entity'
-        directories          = @([ordered]@{ id = 'a'; name = 'Active Directory'; version = 'Date:2026-12-18T00:00:00Z'; objects = @() }, [ordered]@{ id = 'b'; name = 'Azure Active Directory'; version = 'Date:2026-12-18T00:00:00Z'; objects = @() })
+        directories          = @(
+            [ordered]@{ id = 'a'; name = 'Active Directory'; version = 'Date:2026-12-18T00:00:00Z'; objects = @(
+                    [ordered]@{ name = 'contact'; attributes = @([ordered]@{ name = 'mail'; type = 'String'; multivalued = $false }) }
+                    [ordered]@{ name = 'user'; attributes = @([ordered]@{ name = 'proxyAddresses'; type = 'String'; multivalued = $true }, [ordered]@{ name = 'department'; type = 'String'; multivalued = $false }) }
+                    [ordered]@{ name = 'inetOrgPerson'; attributes = @([ordered]@{ name = 'department'; type = 'String'; multivalued = $false }, [ordered]@{ name = 'title'; type = 'String'; multivalued = $false }) }
+                ) }
+            [ordered]@{ id = 'b'; name = 'Azure Active Directory'; version = 'Date:2026-12-18T00:00:00Z'; objects = @(
+                    [ordered]@{ name = 'User'; attributes = @([ordered]@{ name = 'Department'; type = 'String'; multivalued = $false }) }
+                ) }
+        )
         id                   = 'AD2AADProvisioning'
         version              = 'Date_2026-12-18 00:00:00Z_0'
         synchronizationRules = @([ordered]@{

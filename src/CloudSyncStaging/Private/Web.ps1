@@ -241,6 +241,7 @@ function Get-CssWebMapping {
         rows     = @($rows)
         changes  = @(Compare-CssSchemaModel -Before $m.Before -After $m.After)
         warnings = @($m.After.Warnings)
+        sourceAttributes = @($m.Before.SourceAttributes | ForEach-Object { [ordered]@{ name = $_.Name; type = $_.Type; multi = $_.Multivalued } })
     }
 }
 

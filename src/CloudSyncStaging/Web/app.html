@@ -67,13 +67,14 @@
             <div class="expr" id="ed-before"></div>
           </div>
           <div class="field">
-            <div class="flabel"><label for="ed-expr">式</label><span class="dirty" id="ed-dirty"></span></div>
+            <div class="flabel"><label for="ed-expr">式</label><span class="dirty" id="ed-dirty"></span><span class="spacer"></span><button type="button" class="btn ghost bld-toggle" id="ed-bld-toggle" aria-expanded="false" aria-controls="ed-builder">式ビルダー</button></div>
             <textarea id="ed-expr" rows="3" spellcheck="false" autocomplete="off"></textarea>
             <div class="ed-actions">
               <button class="btn primary" id="ed-save">変更後のルールに保存</button>
               <button class="btn" id="ed-revert">変更前に戻す</button>
               <span class="muted small" id="ed-save-note">users と inetOrgPersons の両方の object mapping に同じ式を入れます</span>
             </div>
+            <div class="builder" id="ed-builder" hidden></div>
           </div>
           <div class="field">
             <div class="flabel">サンプルのユーザー</div>
@@ -123,6 +124,7 @@
 <dialog id="dlg"></dialog>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <script src="/assets/common.js"></script>
+<script src="/assets/builder.js"></script>
 <script src="/assets/app.js"></script>
 </body>
 </html>

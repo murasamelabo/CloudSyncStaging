@@ -85,7 +85,7 @@ function Start-CssWebUI {
 
             Add-PodeRoute -Method Get -Path '/assets/:name' -ScriptBlock {
                 $s = $using:shared
-                $types = @{ 'app.css' = 'text/css'; 'common.css' = 'text/css'; 'app.js' = 'application/javascript'; 'common.js' = 'application/javascript' }
+                $types = @{ 'app.css' = 'text/css'; 'common.css' = 'text/css'; 'app.js' = 'application/javascript'; 'builder.js' = 'application/javascript'; 'common.js' = 'application/javascript' }
                 $name = "$($WebEvent.Parameters['name'])"
                 if (-not $types.ContainsKey($name)) { Set-PodeResponseStatus -Code 404 -NoErrorPage; return }
                 Write-PodeTextResponse -Value ([System.IO.File]::ReadAllText((Join-Path $s.WebRoot $name))) -ContentType "$($types[$name]); charset=utf-8"

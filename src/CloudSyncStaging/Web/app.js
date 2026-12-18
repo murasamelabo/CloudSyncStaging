@@ -253,11 +253,13 @@
 
   // ---- 式エディター ----
   let edPicker = null;
+  let builder = null;
   async function loadMappings() {
     try { S.mappings = await api('GET', 'mappings'); }
     catch (e) { $('#map-items').innerHTML = `<div class="empty err">${esc(e.message)}</div>`; return; }
     renderMapList();
     renderChanges();
+    if (builder) builder.refresh();
     const rows = S.mappings.rows || [];
     if (!S.sel || !rows.some((r) => r.target === S.sel)) {
       const first = rows.find((r) => r.changed) || rows.find((r) => r.target === 'Department') || rows[0];
@@ -311,7 +313,40 @@
     fillEditorHead(row);
     $$('.mi').forEach((el) => el.classList.toggle('sel', el.dataset.target === target));
     updateDirty();
+    if (builder) builder.reset();
     evaluate();
+  }
+
+  // 式ビルダー: 関数を選び、引数を埋めて、編集中の式に入れる（入れると、サンプルのユーザーで評価する）
+  function sourceAttributes() {
+    const listed = [].concat((S.mappings && S.mappings.sourceAttributes) || []);
+    if (listed.length) return listed;
+    const names = new Set();
+    ((S.mappings && S.mappings.rows) || []).forEach((r) => [].concat(r.attributes || []).forEach((a) => names.add(a)));
+    return [...names].map((name) => ({ name }));
+  }
+  function toggleBuilder(open) {
+    const host = $('#ed-builder');
+    const show = open ?? host.hidden;
+    if (show && !builder) {
+      builder = CssBuilder.create(host, {
+        getExpression: () => $('#ed-expr').value,
+        attributes: sourceAttributes,
+        defaultAttribute: () => {
+          const row = ((S.mappings && S.mappings.rows) || []).find((r) => r.target === S.sel);
+          return row ? [].concat(row.attributes || [])[0] || '' : '';
+        },
+        apply: (text, how) => {
+          const ta = $('#ed-expr');
+          if (how === 'insert') ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, 'end');
+          else ta.value = text;
+          updateDirty();
+          evaluate();
+        },
+      });
+    }
+    host.hidden = !show;
+    $('#ed-bld-toggle').setAttribute('aria-expanded', String(show));
   }
 
   function updateDirty() {
@@ -510,7 +545,8 @@
       if ($('#ed-expr').value !== (S.saved ?? '') && !confirm('保存していない変更があります。別のマッピングに移りますか？')) return;
       selectMapping(it.dataset.target);
     });
-    $('#ed-expr').addEventListener('input', () => { updateDirty(); scheduleEvaluate(); });
+    $('#ed-expr').addEventListener('input', () => { updateDirty(); scheduleEvaluate(); if (builder) builder.expressionChanged(); });
+    $('#ed-bld-toggle').addEventListener('click', () => toggleBuilder());
     $('#ed-save').addEventListener('click', saveMapping);
     $('#ed-revert').addEventListener('click', revertMapping);
     $('#unit-run').addEventListener('click', () => startJob('user'));

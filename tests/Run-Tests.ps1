@@ -1,4 +1,3 @@
-#Requires -Version 7.5
 <#
 .SYNOPSIS
     CloudSyncStaging のオフラインのテスト。Graph と AD には接続しない（合成データと、Graph・parseExpression の代わりを使う）。
@@ -7,6 +6,7 @@
 .EXAMPLE
     pwsh -File tests/Run-Tests.ps1 -Group スコープ
 #>
+#Requires -Version 7.5
 param([string]$Group)
 
 $ErrorActionPreference = 'Stop'
@@ -227,6 +227,21 @@ Test-It '属性と定数（変数を含む）はローカルで決める' {
         $r = Invoke-CssMappingEvaluation -Mapping $m.Effective['DnsDomainName'] -AdObject $o -Domain $null
         Assert-True (-not $r.Ok) 'ドメインの情報がなければ評価できない'
     } $domain
+}
+Test-It 'Error 関数が選ばれたとき parseExpression が返す GUID は、エラーにする' {
+    InModule {
+        $g = [pscustomobject]@{ Ok = $true; Values = @('17e8efa5-e2f0-4a05-b5e9-bc2f955708af'); Error = $null; By = 'api' }
+        $r = Resolve-CssErrorFunctionResult -Expression 'IIF([c]="JP", Error("JP です"), "ok")' -Properties @(@{ key = 'c'; value = 'JP' }) -Result $g
+        Assert-Equal 'False' "$($r.Ok)"
+        Assert-True ($r.Error -like '*Error 関数が選ばれました: JP です*') $r.Error
+        Assert-Equal 0 @($r.Values).Count
+        $r = Resolve-CssErrorFunctionResult -Expression 'IIF(IsPresent([x]), [x], Error("a"))' -Properties @(@{ key = 'x'; value = '17e8efa5-e2f0-4a05-b5e9-bc2f955708af' }) -Result $g
+        Assert-Equal 'True' "$($r.Ok)" '入力の値と同じ GUID はそのまま'
+        $r = Resolve-CssErrorFunctionResult -Expression 'Join("", "Error(", [x])' -Properties @() -Result $g
+        Assert-Equal 'True' "$($r.Ok)" '文字列の中の Error( は関数ではない'
+        $r = Resolve-CssErrorFunctionResult -Expression 'Error("x")' -Properties @() -Result ([pscustomobject]@{ Ok = $true; Values = @('abc'); Error = $null; By = 'api' })
+        Assert-Equal 'True' "$($r.Ok)" 'GUID でなければそのまま'
+    }
 }
 Test-It '関数は parseExpression（の代わり）で評価し、式と入力が同じならキャッシュを使う' {
     InModule {
@@ -529,6 +544,9 @@ Test-It 'ステージング前: ジョブのスキーマを表示し、保存は
     Assert-Equal 64 $script:WebShared.Token.Length 'トークン'
     $r = Invoke-TApi GET mappings
     Assert-Equal '200|False|live|11' "$($r.Status)|$($r.Body.editable)|$($r.Body.source)|$(@($r.Body.rows).Count)"
+    $attrs = @($r.Body.sourceAttributes)
+    Assert-Equal 'department,proxyAddresses,title' (($attrs | ForEach-Object { $_.name }) -join ',') '式ビルダーの候補: User 向けの object mapping のソース（user、inetOrgPerson）の属性だけ'
+    Assert-Equal 'String|True' "$(($attrs | Where-Object name -eq 'proxyAddresses').type)|$(($attrs | Where-Object name -eq 'proxyAddresses').multi)"
     $r = Invoke-TApi POST mapping-save @{ target = 'Department'; expression = '[title]' }
     Assert-Equal 400 $r.Status
     Assert-True ($r.Body.error -like '*ステージング開始*') $r.Body.error
@@ -678,6 +696,9 @@ Start-CssWebUI -WorkspacePath '$($w -replace "'", "''")' -AdSnapshotPath '$($sna
         Assert-Equal 400 $r.Code
         Assert-True (($r.Text | ConvertFrom-Json).error -like '*日本語の操作*') "UTF-8 の往復: $($r.Text)"
         Assert-Equal 404 (& $send GET '/assets/..%2Fapp.html').Code 'アセットは決めたものだけ'
+        $js = & $send GET '/assets/builder.js'
+        Assert-Equal 200 $js.Code '式ビルダーのスクリプト'
+        Assert-True ($js.Text -match 'const CssBuilder') $js.Text.Substring(0, [math]::Min(80, $js.Text.Length))
         Assert-Equal 404 (& $send GET '/reports/state.json').Code 'レポートは決めた名前だけ'
         Assert-Equal 200 (& $send POST '/api/shutdown' @{ 'X-Css-Token' = $token } '{}').Code
         Assert-True ($proc.WaitForExit(30000)) '「終了」でサーバーが止まる'

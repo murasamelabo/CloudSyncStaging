@@ -1,4 +1,3 @@
-#Requires -Version 7.5
 <#
 .SYNOPSIS
     検証テナントで CloudSyncStaging の CLI を通しで試す（E2E）。
@@ -12,6 +11,7 @@
 .EXAMPLE
     pwsh -File tests/Invoke-E2E.ps1 -TenantId <ID> -ClientId <アプリ ID> -AdSnapshotPath out/e2e/ad-snapshot.json -WorkspacePath out/e2e/work -AllowWrites
 #>
+#Requires -Version 7.5
 param(
     [Parameter(Mandatory)][string]$TenantId,
     [Parameter(Mandatory)][string]$ClientId,
