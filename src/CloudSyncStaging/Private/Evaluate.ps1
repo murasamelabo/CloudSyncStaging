@@ -9,6 +9,20 @@ $script:CssParseCachePath = $null
 $script:CssParseCacheDirty = $false
 $script:CssParseStats = @{ Api = 0; Cache = 0; Local = 0; ApiMs = 0 }
 
+# 進み具合の受け皿（Web UI が使う）。ハッシュテーブルを入れると、差分の評価がそこに進み具合を書く
+$script:CssProgress = $null
+
+function Update-CssProgress {
+    param([hashtable]$Values)
+    $p = $script:CssProgress
+    if ($null -eq $p) { return }
+    foreach ($k in $Values.Keys) { $p[$k] = $Values[$k] }
+    $p['Api'] = $script:CssParseStats.Api
+    $p['Cache'] = $script:CssParseStats.Cache
+    $p['Local'] = $script:CssParseStats.Local
+    $p['UpdatedAt'] = (Get-Date).ToString('o')
+}
+
 # parseExpression を呼ぶ処理。テストではこれを差し替える
 $script:CssParseInvoker = {
     param([string]$Expression, [object[]]$Properties)
@@ -32,7 +46,8 @@ function Initialize-CssParseCache {
     param([string]$Path)
     if ($script:CssParseCachePath -eq $Path) { return }
     $script:CssParseCachePath = $Path
-    $script:CssParseCache = @{}
+    # Web UI では複数のランスペースで同じ表を使うので、同期をとる表にする
+    $script:CssParseCache = [hashtable]::Synchronized(@{})
     if ($Path -and (Test-Path -LiteralPath $Path)) {
         $data = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable
         foreach ($k in $data.Keys) { $script:CssParseCache[$k] = [pscustomobject]$data[$k] }
@@ -43,7 +58,11 @@ function Save-CssParseCache {
     if (-not $script:CssParseCachePath -or -not $script:CssParseCacheDirty) { return }
     $dir = Split-Path $script:CssParseCachePath -Parent
     if ($dir) { $null = New-Item -ItemType Directory -Force -Path $dir }
-    $script:CssParseCache | ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath $script:CssParseCachePath -Encoding utf8
+    # 書き出しのあいだは、ほかのランスペース（Web UI）が表を変えないようにする
+    $lock = $script:CssParseCache.SyncRoot
+    [System.Threading.Monitor]::Enter($lock)
+    try { $script:CssParseCache | ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath $script:CssParseCachePath -Encoding utf8 }
+    finally { [System.Threading.Monitor]::Exit($lock) }
     $script:CssParseCacheDirty = $false
 }
 

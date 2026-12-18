@@ -5,7 +5,7 @@ Entra Cloud Sync には Entra ID Connect のステージングモードがない
 
 確かめているあいだは同期ジョブを一時停止しておき、確認が済んだら変更を反映して再開します（または変更を取り消して再開します）。
 
-- 開発の状況: 開発ステップ 2（CLI のコア）まで。HTML のレポート（ステップ 3）と Web UI（ステップ 4）はこれから
+- 開発の状況: 開発ステップ 4（Web UI）まで。CLI、HTML のレポート、Web UI を検証テナントで通しで試した。仕上げ（ステップ 5）はこれから
 - 対象: ユーザーだけ（グループ、連絡先は対象外）
 
 ## しくみ
@@ -31,6 +31,10 @@ Cloud Sync のユーザーのマッピングは、ターゲットが User の ob
   - スキーマの更新（PUT）。送る前に必ず現行のスキーマを作業フォルダーに退避し、送った後は読み直して、送った式のまま保存されたかを確かめる
 - 書き込みのコマンドは `-WhatIf` と `-Confirm` に対応する（既定で確認する）
 - トークンはメモリーにだけ置き、画面、ログ、ファイルに出さない
+- Web UI は 127.0.0.1 だけで待ち受け、サービスには登録しない（`Start-CssWebUI` を動かしているあいだだけ）。
+  API は起動のたびに作るトークンを付けた呼び出しだけを受け付け、Host ヘッダーと Origin も確かめる（ほかのサイトや、DNS リバインディングからの呼び出しを断る）。
+  同期の制御は、画面の確認ダイアログで何をするかを見てから行う。
+  ただし、同じ PC のほかのプロセスやユーザーからの接続は防げない（ほかの人も使う PC では、使い終わったらすぐ「終了」する）
 
 ## 要るもの
 
@@ -41,7 +45,28 @@ Cloud Sync のユーザーのマッピングは、ターゲットが User の ob
 - AD を読むマシン（ドメインのマシン）。ツールを動かすマシンから AD に届かないときは、`tools/Export-CssAdSnapshot.ps1`
   （Windows PowerShell 5.1 でも動く）で AD のスナップショットを書き出して使う
 
-ステップ 4 で使う予定の Web フレームワーク Pode は、Microsoft 公式ではない OSS（MIT ライセンス）です。
+- Web UI を使うときは Pode 2.x（`Install-PSResource Pode -Scope CurrentUser`）。
+  **Pode は Microsoft 公式ではない OSS（MIT ライセンス）です**（https://github.com/Badgerati/Pode）。2.14.2 で試した
+
+## 使い方（Web UI）
+
+```powershell
+Import-Module ./src/CloudSyncStaging/CloudSyncStaging.psd1
+Start-CssWebUI -TenantId <テナント ID> -ClientId <アプリ ID>            # サインインして、既定のブラウザーで開く
+Start-CssWebUI -AdSnapshotPath .\ad-snapshot.json                      # Connect-CssGraph の後。AD に届かないとき
+```
+
+| 画面 | できること |
+| --- | --- |
+| 上の帯（全タブ共通） | 同期ジョブの状態（有効・一時停止、最後の実行、隔離）、停止からの経過時間（1 時間を超えると赤）、ステージングの状態。ステージング開始、反映して再開、取り消して再開、一時停止、再開 |
+| 式エディター | マッピングの一覧と式の編集。入力を止めると、サンプルのユーザーでの変更前の結果、編集中の式の結果、Entra の現在値を並べて出す。保存すると変更後のスキーマ（`schema-proposed.json`）の users と inetOrgPersons の両方に入る |
+| 単体テスト | 1 人について、スコープ、紐付け、属性ごとの変更前後と Entra の現在値 |
+| 全体実行 | スコープに入りうる全員を評価して進捗を出し、HTML のレポートを画面の中に開く（JSON と CSV も作る） |
+
+- 反映と取り消しは、確認ダイアログで変更の中身（式の前後、OU、スコープフィルター）と再開の方法（start、restart、再開しない）を選んでから行う
+- ステージングしていないときも、式を試すことと、単体テスト・全体実行はできる（ジョブの現行スキーマで評価して、Entra の現在値と比べる。評価する属性を指定するか、すべてのマッピングを選ぶ）
+- 反映や取り消しの後の単体テスト・全体実行は、ステージング開始時のスキーマとジョブの現行スキーマを比べる
+- 「終了」でサーバーを止める。止めるときに同期ジョブが一時停止のままなら、コンソールに警告を出す
 
 ## 使い方（CLI）
 
@@ -59,7 +84,7 @@ Compare-CssSchema
 
 # 3. 差分の確認
 Test-CssUser -Identity cs-user01            # 1 人。-AllMappings ですべてのマッピング
-Invoke-CssDiff                              # スコープに入りうる全員。staging/reports に JSON と CSV
+Invoke-CssDiff                              # スコープに入りうる全員。staging/reports に HTML、JSON、CSV
 Invoke-CssDiff -AdSnapshotPath .\ad-snapshot.json   # AD に届かないとき
 
 # 4. 反映（PUT して再開）か、5. 取り消し（退避したスキーマを PUT して再開）
@@ -79,6 +104,13 @@ Undo-CssStaging
 
 属性ごとに、変更後の値が Entra の現在値と違うか（`EntraWillChange`）も出します。
 
+### HTML のレポート
+
+`Invoke-CssDiff` は、差分のデータを埋め込んだ単一ファイルの HTML も書き出します（外部のファイルやネットワークを使わない）。
+分類ごとの件数（押すと絞り込む）、ルールの変更（式の前後、OU とスコープフィルターの行ごとの差分）、属性ごとの件数、
+ユーザーの一覧（検索、分類・属性・Entra で変わるかでの絞り込み、行を開くと属性ごとの前後と Entra の現在値）を出します。
+JSON から作り直すときは `Export-CssDiffReport -Path .\staging\reports\diff-*.json` を使います。
+
 ### 作業フォルダー（既定は `./staging`）
 
 | ファイル | 中身 |
@@ -88,7 +120,7 @@ Undo-CssStaging
 | `schema-proposed.json` | 変更後のスキーマ（`Set-CssUserMapping` で編集する） |
 | `backups/` | PUT の直前に退避したスキーマ |
 | `cache/parse-cache.json` | parseExpression の結果のキャッシュ |
-| `reports/` | 差分の JSON と CSV |
+| `reports/` | 差分の HTML、JSON、CSV |
 
 作業フォルダーにはテナントのスキーマや、ユーザーの属性値が入ります。共有するときは注意してください。
 
@@ -102,7 +134,7 @@ Undo-CssStaging
 ## テスト
 
 ```powershell
-pwsh -File tests/Run-Tests.ps1                 # オフライン（合成データ。Graph と AD には接続しない）
+pwsh -File tests/Run-Tests.ps1                 # オフライン（合成データ。Graph と AD には接続しない。Pode があれば Web UI の待ち受けも試す）
 pwsh -File tests/Invoke-E2E.ps1 -TenantId <ID> -ClientId <アプリ ID> -AdSnapshotPath <スナップショット> -WorkspacePath <作業フォルダー> [-AllowWrites]
 ```
 

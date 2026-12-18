@@ -91,30 +91,12 @@ function Publish-CssStaging {
     Assert-CssStateForJob $state
     if ($state.Status -ne 'Staging') { throw "ステージング中ではありません（状態: $($state.Status)）" }
 
-    $baseJson = [System.IO.File]::ReadAllText($state.BaselineSchemaPath)
-    $live = Get-CssJobSchemaJson
-    $putJson = $null
-    if ($SchemaPath) {
-        $SchemaPath = (Resolve-Path -LiteralPath $SchemaPath).ProviderPath
-        $json = [System.IO.File]::ReadAllText($SchemaPath)
-        if (-not (Test-CssSchemaSame $live $json)) { $putJson = $json }
-    }
-    else {
-        $SchemaPath = $state.ProposedSchemaPath
-        $proposedJson = [System.IO.File]::ReadAllText($SchemaPath)
-        $proposedEdited = -not (Test-CssSchemaSame $baseJson $proposedJson)
-        $liveEdited = -not (Test-CssSchemaSame $baseJson $live)
-        if ($proposedEdited -and $liveEdited -and -not (Test-CssSchemaSame $live $proposedJson)) {
-            throw 'schema-proposed.json と、ジョブの現行スキーマの両方が、ステージング開始時から変わっています。反映するほうを -SchemaPath で指定してください（ジョブの現行スキーマのまま再開するなら Resume-CssSyncJob）'
-        }
-        if ($proposedEdited -and -not $liveEdited) { $putJson = $proposedJson }
-        elseif ($liveEdited) { $SchemaPath = '（ジョブの現行スキーマ）'; Write-Host 'ジョブのスキーマはステージング開始時から変わっています。PUT はせずに再開します' }
-        else { Write-Host 'ルールは変わっていません。PUT はせずに再開します' }
-    }
-
-    $model = ConvertTo-CssSchemaModel -Json $(if ($putJson) { $putJson } else { $live }) -Label 'publish'
-    foreach ($w in $model.Warnings) { Write-Warning $w }
-    $changes = @(Compare-CssSchemaModel -Before (ConvertTo-CssSchemaModel -Json $baseJson) -After $model)
+    $plan = Resolve-CssPublishPlan -State $state -SchemaPath $SchemaPath
+    foreach ($n in $plan.Notes) { Write-Host $n }
+    foreach ($w in $plan.Warnings) { Write-Warning $w }
+    $putJson = $plan.PutJson
+    $SchemaPath = $plan.SchemaPath
+    $changes = @($plan.Changes)
     Write-Host "ステージング開始時からの変更: $($changes.Count) 件"
     foreach ($c in $changes) { Write-Host "  [$($c.Change)] $($c.Target): $($c.Before) → $($c.After)" }
 
@@ -131,7 +113,7 @@ function Publish-CssStaging {
             return
         }
     }
-    if (-not $NoResume) { Invoke-CssJobAction $(if ($Restart) { 'restart' } else { 'start' }) }
+    if (-not $NoResume) { Invoke-CssJobAction $(if ($Restart) { 'restart' } else { 'start' }); $state.PausedAt = $null }
     $state.Status = 'Published'
     $state.PublishedAt = (Get-Date).ToString('o')
     $state.PublishedSchemaPath = $SchemaPath
@@ -169,7 +151,7 @@ function Undo-CssStaging {
             return
         }
     }
-    if (-not $NoResume) { Invoke-CssJobAction $(if ($Restart) { 'restart' } else { 'start' }) }
+    if (-not $NoResume) { Invoke-CssJobAction $(if ($Restart) { 'restart' } else { 'start' }); $state.PausedAt = $null }
     $state.Status = 'Undone'
     $state.UndoneAt = (Get-Date).ToString('o')
     Add-CssStagingHistory $state 'Undo' $action
@@ -177,20 +159,22 @@ function Undo-CssStaging {
 }
 
 function Suspend-CssSyncJob {
-    <# 同期ジョブを一時停止（pause）する。ステージングの状態ファイルは変えない #>
+    <# 同期ジョブを一時停止（pause）する。ステージングの状態は変えない（作業フォルダーに状態ファイルがあれば、止めた時刻だけ残す） #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
-    param([switch]$Force)
+    param([string]$WorkspacePath, [switch]$Force)
     if ($Force -and -not $WhatIfPreference) { $ConfirmPreference = 'None' }
     if (-not $PSCmdlet.ShouldProcess("$($script:CssConnection.ConfigurationName)（$(Get-CssJobPath | Split-Path -Leaf)）", '同期ジョブを一時停止')) { return }
     Invoke-CssJobAction pause
+    Set-CssStagingPausedAt -WorkspacePath $WorkspacePath -Paused $true -Action 'Pause'
 }
 
 function Resume-CssSyncJob {
-    <# 同期ジョブを再開（start）する。-Restart なら restart（resetScope は空）。ステージングの状態ファイルは変えない #>
+    <# 同期ジョブを再開（start）する。-Restart なら restart（resetScope は空）。ステージングの状態は変えない（止めた時刻は消す） #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
-    param([switch]$Restart, [switch]$Force)
+    param([string]$WorkspacePath, [switch]$Restart, [switch]$Force)
     if ($Force -and -not $WhatIfPreference) { $ConfirmPreference = 'None' }
     $what = if ($Restart) { '同期ジョブを restart（resetScope は空）' } else { '同期ジョブを再開（start）' }
     if (-not $PSCmdlet.ShouldProcess("$($script:CssConnection.ConfigurationName)（$(Get-CssJobPath | Split-Path -Leaf)）", $what)) { return }
     Invoke-CssJobAction $(if ($Restart) { 'restart' } else { 'start' })
+    Set-CssStagingPausedAt -WorkspacePath $WorkspacePath -Paused $false -Action $(if ($Restart) { 'Restart' } else { 'Resume' })
 }

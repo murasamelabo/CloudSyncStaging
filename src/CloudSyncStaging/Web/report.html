@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="CloudSyncStaging">
+<title>__CSS_TITLE__</title>
+<style>
+/*__CSS_COMMON_CSS__*/
+.rp { max-width: 1320px; margin: 0 auto; padding: 20px 24px 40px; }
+.rp-head h1 { font-size: 20px; }
+.rp-meta { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; font-size: 12.5px; margin: 10px 0 0; }
+.rp-meta dt { color: var(--muted); }
+.rp-meta dd { margin: 0; word-break: break-all; }
+.stats { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+.count { margin-left: auto; color: var(--muted); font-size: 12.5px; }
+.attr-sum td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.attr-sum th.num { text-align: right; }
+.users td .sub { color: var(--muted); font-size: 12px; }
+.users td .tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.footer { font-size: 12px; color: var(--muted); }
+body.embedded { background: #fff; }
+body.embedded .rp { padding: 4px 4px 24px; max-width: none; }
+body.embedded .rp-head { display: none; }
+@media print {
+  .toolbar, .no-print { display: none !important; }
+  body { background: #fff; }
+  table.grid th { position: static; }
+}
+</style>
+</head>
+<body>
+<div class="rp stack" id="app"><div class="empty">読み込み中…</div></div>
+<script id="css-data" type="application/json">__CSS_DIFF_DATA__</script>
+<script>
+/*__CSS_COMMON_JS__*/
+</script>
+<script>
+(() => {
+  const V = CssView, esc = V.esc;
+  const D = JSON.parse(document.getElementById('css-data').textContent);
+  if (window.self !== window.top) document.body.classList.add('embedded');
+  const app = document.getElementById('app');
+  const S = D.Summary || {};
+  const counts = S.Categories || {};
+  const users = (D.Users || []).slice().sort((a, b) =>
+    V.CAT_ORDER.indexOf(a.Category) - V.CAT_ORDER.indexOf(b.Category) || String(a.SamAccountName).localeCompare(String(b.SamAccountName)));
+  const targets = V.arr(D.Targets);
+  const changes = Array.isArray(D.SchemaChanges) ? D.SchemaChanges : (D.SchemaChanges ? [D.SchemaChanges] : []);
+  const warnings = V.arr(D.Warnings);
+  const attrSummary = Array.isArray(S.Attributes) ? S.Attributes : (S.Attributes ? [S.Attributes] : []);
+  const st = { q: '', cats: new Set(), attr: '', entra: false, errors: false, all: !D.AllMappings, open: new Set() };
+  const entraCount = users.filter((u) => V.arr(u.EntraChanges).length).length;
+  const leaf = (p) => String(p || '').split(/[\\/]/).pop();
+  const afterSource = { proposed: 'ツールで編集したスキーマ', live: 'ジョブの現行スキーマ（ポータルでの編集など）', file: '指定したファイル', unchanged: '変更前と同じ' };
+
+  function header() {
+    return `<header class="rp-head">
+      <h1>Cloud Sync のルール変更の差分レポート</h1>
+      <dl class="rp-meta">
+        <dt>作成</dt><dd>${esc(V.fmtTime(D.GeneratedAt))}</dd>
+        ${D.Configuration ? `<dt>構成</dt><dd>${esc(D.Configuration)}</dd>` : ''}
+        <dt>変更前のルール</dt><dd>${esc(leaf(D.BeforeSchema && D.BeforeSchema.Path))}</dd>
+        <dt>変更後のルール</dt><dd>${esc(leaf(D.AfterSchema && D.AfterSchema.Path))}${D.AfterSchema && afterSource[D.AfterSchema.Source] ? `（${esc(afterSource[D.AfterSchema.Source])}）` : ''}</dd>
+        <dt>AD</dt><dd>${esc(String(D.AdSource || '').replace(/[A-Za-z]:\\(?:[^\\（]*\\)*/g, ''))}</dd>
+        <dt>Entra</dt><dd>${D.EntraCompared ? '現在の値と比べた' : '比べていない'}</dd>
+        <dt>評価した属性</dt><dd>${D.AllMappings ? 'すべてのマッピング' : `変わったマッピング（${esc(targets.join('、') || 'なし')}）`}</dd>
+      </dl>
+    </header>`;
+  }
+
+  function tiles() {
+    const t = V.CAT_ORDER.filter((c) => c in counts).map((c) => {
+      const listed = users.some((u) => u.Category === c);
+      const tag = listed ? 'button' : 'div';
+      return `<${tag} class="tile ${V.CATS[c].tile}${st.cats.has(c) ? ' active' : ''}" ${listed ? `data-cat="${c}"` : ''}>
+        <div class="num">${counts[c] ?? 0}</div><div class="lbl">${esc(V.CATS[c].label)}</div></${tag}>`;
+    });
+    if (D.EntraCompared) {
+      t.push(`<button class="tile t-entra${st.entra ? ' active' : ''}" data-entra="1"><div class="num">${entraCount}</div><div class="lbl">Entra の値が変わるユーザー</div></button>`);
+    }
+    const stats = `AD のユーザー ${S.Users ?? '?'} 人。parseExpression は API ${S.Api ?? 0} 回（${S.ApiSec ?? 0} 秒）、キャッシュ ${S.CacheHits ?? 0} 回、ローカル ${S.Local ?? 0} 回。全体 ${S.ElapsedSec ?? '?'} 秒`;
+    return `<section class="card"><div class="card-head"><h2>分類</h2><span class="muted" style="font-size:12.5px">数字を押すと、下の一覧をその分類に絞ります</span></div>
+      <div class="card-body"><div class="tiles">${t.join('')}</div><div class="stats">${esc(stats)}</div></div></section>`;
+  }
+
+  function changeSection() {
+    return `<section class="card"><div class="card-head"><h2>ルールの変更</h2><span class="badge b-plain">${changes.length} 件</span></div>
+      <div class="card-body">${changes.length ? `<div class="change-list">${changes.map(V.changeHtml).join('')}</div>` : '<div class="empty">マッピングとスコープの設定は変わっていません</div>'}</div></section>`;
+  }
+
+  function attrSection() {
+    if (!attrSummary.length) return '';
+    const rows = attrSummary.map((a) => `<tr class="clickable${st.attr === a.Target ? ' open' : ''}" data-attr="${esc(a.Target)}">
+      <td><b>${esc(a.Target)}</b></td><td class="num">${a.Changed}</td><td class="num">${a.New}</td><td class="num">${a.EntraChange}</td><td class="num">${a.Errors ? `<span class="err">${a.Errors}</span>` : 0}</td></tr>`).join('');
+    return `<section class="card"><div class="card-head"><h2>属性ごとの件数</h2><span class="muted" style="font-size:12.5px">行を押すと、その属性が変わるユーザーに絞ります</span></div>
+      <table class="grid attr-sum"><thead><tr><th>属性</th><th class="num">値が変わる</th><th class="num">新規作成で入る</th><th class="num">Entra の値が変わる</th><th class="num">評価エラー</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+  }
+
+  function warnSection() {
+    if (!warnings.length) return '';
+    return `<section class="card"><div class="card-head"><h2>注意</h2></div><div class="card-body"><ul class="warnings">${warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div></section>`;
+  }
+
+  function userSection() {
+    const present = V.CAT_ORDER.filter((c) => users.some((u) => u.Category === c));
+    const chips = present.map((c) => `<button class="chip${st.cats.has(c) ? ' on' : ''}" data-chip="${c}">${esc(V.CATS[c].label)} <span class="n">${users.filter((u) => u.Category === c).length}</span></button>`).join('');
+    const attrOpts = ['<option value="">すべての属性</option>'].concat(targets.map((t) => `<option value="${esc(t)}"${st.attr === t ? ' selected' : ''}>${esc(t)}</option>`)).join('');
+    return `<section class="card" id="users"><div class="card-head" style="flex-wrap:wrap">
+        <h2>ユーザー</h2>
+        <div class="toolbar" style="flex:1">
+          <input type="search" id="q" placeholder="名前、UPN、DN で検索" value="${esc(st.q)}" style="width:240px">
+          ${chips}
+          <select id="attr" title="属性で絞る">${attrOpts}</select>
+          ${D.EntraCompared ? `<label class="check"><input type="checkbox" id="entra"${st.entra ? ' checked' : ''}>Entra の値が変わる</label>` : ''}
+          <label class="check"><input type="checkbox" id="errors"${st.errors ? ' checked' : ''}>評価エラーあり</label>
+          <label class="check"><input type="checkbox" id="all"${st.all ? ' checked' : ''}>変わらない属性も表示</label>
+          <span class="count" id="count"></span>
+        </div></div>
+      <table class="grid users"><thead><tr><th style="width:150px">分類</th><th>ユーザー</th><th>UPN</th><th>値が変わる属性</th><th>Entra の値が変わる属性</th><th>紐付け</th></tr></thead>
+      <tbody id="ubody"></tbody></table></section>`;
+  }
+
+  function matches(u) {
+    if (st.q) {
+      const q = st.q.toLowerCase();
+      if (![u.SamAccountName, u.DisplayName, u.UserPrincipalName, u.DistinguishedName].some((v) => String(v || '').toLowerCase().includes(q))) return false;
+    }
+    if (st.cats.size && !st.cats.has(u.Category)) return false;
+    if (st.entra && !V.arr(u.EntraChanges).length) return false;
+    if (st.errors && !u.ErrorCount) return false;
+    if (st.attr) {
+      const a = (u.Attributes || []).find((x) => x.Target === st.attr);
+      if (!a || !(['Changed', 'Added', 'Removed', 'New', 'Error'].includes(a.Status) || a.EntraWillChange)) return false;
+    }
+    return true;
+  }
+
+  function tags(list, cls) {
+    const a = V.arr(list);
+    return a.length ? `<div class="tags">${a.map((t) => `<span class="badge ${cls}">${esc(t)}</span>`).join('')}</div>` : '<span class="faint">—</span>';
+  }
+
+  function renderUsers() {
+    const list = users.filter(matches);
+    document.getElementById('count').textContent = `${list.length} / ${users.length} 人`;
+    const body = document.getElementById('ubody');
+    if (!list.length) { body.innerHTML = `<tr><td colspan="6"><div class="empty">${users.length ? '条件に合うユーザーはいません' : '一覧に出すユーザーはいません（スコープ外のままのユーザーは件数だけ数えています）'}</div></td></tr>`; return; }
+    body.innerHTML = list.map((u) => {
+      const key = u.DistinguishedName;
+      const open = st.open.has(key);
+      return `<tr class="clickable${open ? ' open' : ''}" data-dn="${esc(key)}">
+          <td>${V.catBadge(u.Category)}</td>
+          <td><b>${esc(u.SamAccountName || '')}</b>${u.DisplayName ? `<div class="sub">${esc(u.DisplayName)}</div>` : ''}</td>
+          <td>${esc(u.UserPrincipalName || '')}</td>
+          <td>${tags(u.ChangedAttributes, 'c-update')}${u.ErrorCount ? `<div class="err">評価エラー ${u.ErrorCount} 件</div>` : ''}</td>
+          <td>${D.EntraCompared ? tags(u.EntraChanges, 'b-warn') : '<span class="faint">比べていない</span>'}</td>
+          <td class="note">${esc(V.JOIN[u.Join] || u.Join || '')}</td>
+        </tr>${open ? `<tr><td colspan="6" class="detail">${V.userDetailHtml(u, { onlyChanges: !st.all })}</td></tr>` : ''}`;
+    }).join('');
+  }
+
+  function render() {
+    app.innerHTML = header() + tiles() + changeSection() + warnSection() + attrSection() + userSection() +
+      `<p class="footer">このレポートには AD と Entra のユーザーの属性値が入っています。共有するときは注意してください。CloudSyncStaging で作成。</p>`;
+    renderUsers();
+  }
+
+  app.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-cat],[data-entra],[data-chip],[data-attr],[data-dn]');
+    if (!t) return;
+    if (t.dataset.cat || t.dataset.chip) {
+      const c = t.dataset.cat || t.dataset.chip;
+      if (t.dataset.cat) { st.cats = st.cats.has(c) && st.cats.size === 1 ? new Set() : new Set([c]); }
+      else if (st.cats.has(c)) st.cats.delete(c); else st.cats.add(c);
+      render();
+      if (t.dataset.cat) document.getElementById('users').scrollIntoView({ behavior: 'smooth' });
+    } else if (t.dataset.entra) {
+      st.entra = !st.entra; render();
+      document.getElementById('users').scrollIntoView({ behavior: 'smooth' });
+    } else if (t.dataset.attr !== undefined && t.tagName === 'TR') {
+      st.attr = st.attr === t.dataset.attr ? '' : t.dataset.attr; render();
+      document.getElementById('users').scrollIntoView({ behavior: 'smooth' });
+    } else if (t.dataset.dn) {
+      if (st.open.has(t.dataset.dn)) st.open.delete(t.dataset.dn); else st.open.add(t.dataset.dn);
+      renderUsers();
+    }
+  });
+  app.addEventListener('input', (e) => {
+    if (e.target.id === 'q') { st.q = e.target.value; renderUsers(); }
+  });
+  app.addEventListener('change', (e) => {
+    const id = e.target.id;
+    if (id === 'attr') { st.attr = e.target.value; render(); }
+    else if (id === 'entra') { st.entra = e.target.checked; render(); }
+    else if (id === 'errors') { st.errors = e.target.checked; renderUsers(); }
+    else if (id === 'all') { st.all = e.target.checked; renderUsers(); }
+  });
+  render();
+})();
+</script>
+</body>
+</html>

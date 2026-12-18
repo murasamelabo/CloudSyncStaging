@@ -81,6 +81,7 @@ function Invoke-CssUserDiff {
         foreach ($t in $Targets) {
             $n++
             if ($Targets.Count -gt 10) { Write-Progress -Id 1 -ParentId 0 -Activity "$($AdObject.DistinguishedName) の評価" -Status "$n / $($Targets.Count): $t" -PercentComplete ([int](100 * $n / $Targets.Count)) }
+            Update-CssProgress @{ AttrDone = $n; AttrTotal = $Targets.Count; Attr = $t }
             $bm = if ($category -eq 'NoChange' -and $Before.Effective.Contains($t)) { $Before.Effective[$t] } else { $null }
             $am = if ($After.Effective.Contains($t)) { $After.Effective[$t] } else { $null }
             $br = if ($bm) { Invoke-CssMappingEvaluation -Mapping $bm -AdObject $AdObject -Domain $Domain } else { $null }

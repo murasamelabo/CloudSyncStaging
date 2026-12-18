@@ -10,9 +10,10 @@
         'Connect-CssGraph', 'Disconnect-CssGraph', 'Get-CssSyncJobStatus',
         'Save-CssJobSchema', 'Get-CssUserMapping', 'Set-CssUserMapping', 'Compare-CssSchema',
         'Get-CssAdUser', 'Export-CssAdSnapshot', 'Get-CssRequiredAdAttribute',
-        'Test-CssUser', 'Invoke-CssDiff',
+        'Test-CssUser', 'Invoke-CssDiff', 'Export-CssDiffReport',
         'Start-CssStaging', 'Publish-CssStaging', 'Undo-CssStaging', 'Get-CssStagingState',
-        'Suspend-CssSyncJob', 'Resume-CssSyncJob'
+        'Suspend-CssSyncJob', 'Resume-CssSyncJob',
+        'Start-CssWebUI'
     )
     CmdletsToExport      = @()
     VariablesToExport    = @()

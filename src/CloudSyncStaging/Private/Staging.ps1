@@ -34,6 +34,20 @@ function Add-CssStagingHistory {
     $State.History = @(@($State.History) + [pscustomobject]@{ At = (Get-Date).ToString('o'); Action = $Action; Detail = $Detail })
 }
 
+function Set-CssStagingPausedAt {
+    <#
+        ツールで同期ジョブを止めた・動かしたことを状態ファイルに残す（停止からの経過時間を出すため）。
+        止めたら PausedAt を今の時刻にし、動かしたら空にする。このジョブの状態ファイルがなければ何もしない
+    #>
+    param([string]$WorkspacePath, [Parameter(Mandatory)][bool]$Paused, [string]$Action)
+    $state = $null
+    try { $state = Get-CssStagingStateFile $WorkspacePath } catch { return }
+    if (-not $state -or $state.JobId -ne $script:CssConnection.JobId) { return }
+    $state.PausedAt = if ($Paused) { (Get-Date).ToString('o') } else { $null }
+    if ($Action) { Add-CssStagingHistory $state $Action '' }
+    Save-CssStagingStateFile $state $WorkspacePath
+}
+
 function Save-CssSchemaFile {
     <# ジョブの現行スキーマを GET し、作業フォルダーに保存する。保存したパスを返す #>
     param([string]$WorkspacePath, [string]$Label, [string]$SubFolder)
@@ -83,6 +97,55 @@ function Set-CssJobSchemaFromJson {
         foreach ($d in $diff) { Write-Warning "  $($d.Mapping): 送った `"$($d.Sent)`" → 保存 `"$($d.Stored)`"" }
     }
     [pscustomobject]@{ Backup = $backup; Differences = $diff }
+}
+
+function Resolve-CssPublishPlan {
+    <#
+    .SYNOPSIS
+        反映（Publish-CssStaging）で何をするかを決める。Graph には書き込まない（スキーマを GET するだけ）。
+        - SchemaPath を渡したとき: そのファイルがジョブの現行スキーマと違えば PUT する
+        - 渡さないとき: schema-proposed.json を編集していれば PUT する。編集しておらず、ジョブのスキーマが変わっていれば
+          （ポータルで編集した場合）PUT しない。両方が変わっていて食い違うときは止める
+        戻り値: PutJson（PUT する JSON。しないなら $null）、SchemaPath、Source、Changes（開始時からの変更）、Warnings、Notes
+    #>
+    param([Parameter(Mandatory)]$State, [string]$SchemaPath)
+    $baseJson = [System.IO.File]::ReadAllText($State.BaselineSchemaPath)
+    $live = Get-CssJobSchemaJson
+    $putJson = $null
+    $notes = [System.Collections.Generic.List[string]]::new()
+    $source = 'proposed'
+    if ($SchemaPath) {
+        $SchemaPath = (Resolve-Path -LiteralPath $SchemaPath).ProviderPath
+        $json = [System.IO.File]::ReadAllText($SchemaPath)
+        $source = 'file'
+        if (-not (Test-CssSchemaSame $live $json)) { $putJson = $json }
+        else { $notes.Add('指定したスキーマはジョブの現行スキーマと同じです。PUT はせずに再開します') }
+    }
+    else {
+        $SchemaPath = $State.ProposedSchemaPath
+        $proposedJson = [System.IO.File]::ReadAllText($SchemaPath)
+        $proposedEdited = -not (Test-CssSchemaSame $baseJson $proposedJson)
+        $liveEdited = -not (Test-CssSchemaSame $baseJson $live)
+        if ($proposedEdited -and $liveEdited -and -not (Test-CssSchemaSame $live $proposedJson)) {
+            throw 'schema-proposed.json と、ジョブの現行スキーマの両方が、ステージング開始時から変わっています。反映するほうを -SchemaPath で指定してください（ジョブの現行スキーマのまま再開するなら Resume-CssSyncJob）'
+        }
+        if ($proposedEdited -and -not $liveEdited) { $putJson = $proposedJson }
+        elseif ($liveEdited) {
+            $SchemaPath = '（ジョブの現行スキーマ）'
+            $source = 'live'
+            $notes.Add('ジョブのスキーマはステージング開始時から変わっています。PUT はせずに再開します')
+        }
+        else { $source = 'unchanged'; $notes.Add('ルールは変わっていません。PUT はせずに再開します') }
+    }
+    $model = ConvertTo-CssSchemaModel -Json $(if ($putJson) { $putJson } else { $live }) -Label 'publish'
+    [pscustomobject]@{
+        PutJson    = $putJson
+        SchemaPath = $SchemaPath
+        Source     = $source
+        Changes    = @(Compare-CssSchemaModel -Before (ConvertTo-CssSchemaModel -Json $baseJson) -After $model)
+        Warnings   = @($model.Warnings)
+        Notes      = @($notes)
+    }
 }
 
 function Invoke-CssJobAction {

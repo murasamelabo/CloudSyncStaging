@@ -442,6 +442,23 @@ Test-It '開始 → ツールで編集 → 反映（PUT して start）' {
     Assert-Equal 'Trim([department])' $live.Effective['Department'].Expression
     Assert-Equal 'Undone' (Get-Content (Join-Path $w 'state.json') -Raw | ConvertFrom-Json).Status
 }
+Test-It '停止からの経過時間: ツールで止めた時刻から数え、再開したら消す' {
+    Reset-TGraph (New-TSchema)
+    $w = Join-Path $tmp 'ws-paused'
+    $null = Start-CssStaging -WorkspacePath $w -Force 6>$null
+    Assert-True ((Get-CssSyncJobStatus -WorkspacePath $w).PausedFor) '開始で止めた'
+    $null = Undo-CssStaging -WorkspacePath $w -Force 6>$null
+    $st = Get-Content (Join-Path $w 'state.json') -Raw | ConvertFrom-Json
+    Assert-Equal '' "$($st.PausedAt)" '再開したら消す'
+    $old = (Get-Date).AddHours(-3).ToString('o')
+    InModule { param($w, $old) $s = Get-CssStagingStateFile $w; $s.PausedAt = $old; Save-CssStagingStateFile $s $w } $w, $old
+    Suspend-CssSyncJob -WorkspacePath $w -Force
+    $j = Get-CssSyncJobStatus -WorkspacePath $w
+    Assert-True ($j.PausedFor.TotalMinutes -lt 1) "後で止めたら、その時刻から数える: $($j.PausedFor)"
+    Resume-CssSyncJob -WorkspacePath $w -Force
+    Assert-Equal '' "$((Get-Content (Join-Path $w 'state.json') -Raw | ConvertFrom-Json).PausedAt)"
+    Assert-Equal 'Start,Undo,Pause,Resume' (((Get-Content (Join-Path $w 'state.json') -Raw | ConvertFrom-Json).History | ForEach-Object Action) -join ',')
+}
 Test-It 'ポータルで編集した場合は PUT せずに再開する。restart も選べる' {
     Reset-TGraph (New-TSchema)
     $w = Join-Path $tmp 'ws-portal'
@@ -470,6 +487,205 @@ Test-It 'サービスが式を書き換えたら、再開せずに止める' {
     Publish-CssStaging -WorkspacePath $w -Force -WarningAction SilentlyContinue 6>$null
     Assert-Equal 'POST pause,PUT schema' (Get-TCalls) 'start しない'
     Assert-Equal 'Staging' (Get-Content (Join-Path $w 'state.json') -Raw | ConvertFrom-Json).Status
+}
+#endregion
+
+#region HTML レポート
+Start-TGroup 'HTML レポート'
+Test-It '全件の差分で HTML も書き出す。データは埋め込み、スクリプトとして閉じられない' {
+    Assert-True (Test-Path $script:Diff.HtmlPath) 'HTML'
+    $html = Get-Content $script:Diff.HtmlPath -Raw
+    Assert-True ($html -notmatch '__CSS_|/\*__CSS') 'プレースホルダーが残っていない'
+    Assert-True ($html -match '<script id="css-data" type="application/json">') 'データのブロック'
+    Assert-True ($html -match 'Sales \(staged\)') '差分のデータ'
+    Assert-True ($html -notmatch 'diff-work') '作業フォルダーのパスを埋め込まない'
+}
+Test-It 'Export-CssDiffReport: JSON から作り直す。値の </script> はエスケープする' {
+    $j = Get-Content $script:Diff.JsonPath -Raw | ConvertFrom-Json -Depth 30
+    $u1 = $j.Users | Where-Object SamAccountName -eq 'u1'
+    ($u1.Attributes | Where-Object Target -eq 'Department').After = '</script><img src=x onerror=alert(1)>'
+    $p = Join-Path $tmp 'report-x.json'
+    $j | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $p -Encoding utf8
+    $out = Export-CssDiffReport -Path $p 6>$null
+    Assert-Equal (Join-Path $tmp 'report-x.html') "$out"
+    $html = Get-Content $out -Raw
+    Assert-True ($html -notmatch '</script><img') '閉じタグがそのまま入っていない'
+    Assert-True ($html -match '\\u003c/script\\u003e\\u003cimg') 'エスケープして入っている'
+    $bad = Join-Path $tmp 'report-bad.json'
+    '{"Format":"other"}' | Set-Content -LiteralPath $bad -Encoding utf8
+    Assert-Throws { Export-CssDiffReport -Path $bad 6>$null } '*差分*'
+}
+#endregion
+
+#region Web UI
+Start-TGroup 'Web UI の API（Graph の代わり）'
+function Invoke-TApi([string]$Method, [string]$Name, $Data = $null, $Query = $null) {
+    InModule { param($s, $m, $n, $q, $d) Invoke-CssWebApi -Shared $s -Method $m -Name $n -Query $q -Data $d } $script:WebShared, $Method, $Name, $Query, $Data
+}
+Test-It 'ステージング前: ジョブのスキーマを表示し、保存はできない' {
+    Reset-TGraph (New-TSchema)
+    $w = Join-Path $tmp 'ws-web'
+    $script:WebShared = InModule { param($w, $s) New-CssWebShared -WorkspacePath $w -AdSnapshotPath $s } $w, $snapPath
+    Assert-Equal 64 $script:WebShared.Token.Length 'トークン'
+    $r = Invoke-TApi GET mappings
+    Assert-Equal '200|False|live|11' "$($r.Status)|$($r.Body.editable)|$($r.Body.source)|$(@($r.Body.rows).Count)"
+    $r = Invoke-TApi POST mapping-save @{ target = 'Department'; expression = '[title]' }
+    Assert-Equal 400 $r.Status
+    Assert-True ($r.Body.error -like '*ステージング開始*') $r.Body.error
+    $r = Invoke-TApi GET status
+    Assert-Equal 'Active|' "$($r.Body.job.code)|$($r.Body.staging)"
+    Assert-True ($r.Body.adSource -like '*ad.json*') $r.Body.adSource
+    Assert-Equal '' (Get-TCalls) '書き込まない'
+}
+Test-It '確認ダイアログの内容は書き込まずに作る。知らない API は 404' {
+    $r = Invoke-TApi GET plan -Query @{ action = 'start' }
+    Assert-Equal '200|開始する|False' "$($r.Status)|$($r.Body.confirm)|$($r.Body.resume)"
+    Assert-True (($r.Body.lines -join ' ') -like '*一時停止（pause）*') ($r.Body.lines -join ' ')
+    $r = Invoke-TApi GET plan -Query @{ action = 'publish' }
+    Assert-Equal 400 $r.Status 'ステージング前は反映できない'
+    Assert-Equal 404 (Invoke-TApi POST delete-job).Status
+    Assert-Equal '' (Get-TCalls) '書き込まない'
+}
+Test-It '開始 → 式を保存 → 反映 → 取り消し（画面の操作と同じ API）' {
+    $r = Invoke-TApi POST control @{ action = 'start' }
+    Assert-Equal '200|True|Staging' "$($r.Status)|$($r.Body.ok)|$($r.Body.status.staging.status)"
+    Assert-Equal 'POST pause' (Get-TCalls)
+    $r = Invoke-TApi POST mapping-save @{ target = 'Department'; expression = '[title]' }
+    Assert-Equal '200|Trim([department])|[title]|2' "$($r.Status)|$($r.Body.before)|$($r.Body.after)|$($r.Body.objectMappings)"
+    $m = (Invoke-TApi GET mappings).Body
+    $d = $m.rows | Where-Object target -eq 'Department'
+    Assert-Equal 'True|proposed|[title]|Trim([department])|True' "$($m.editable)|$($m.source)|$($d.expression)|$($d.beforeExpression)|$($d.changed)"
+    Assert-Equal 'Department' (@($m.changes).Target -join ',')
+    $p = (Invoke-TApi GET plan -Query @{ action = 'publish' }).Body
+    Assert-Equal '反映する|True|Department' "$($p.confirm)|$($p.resume)|$(@($p.changes).Target -join ',')"
+    Assert-Equal 'POST pause' (Get-TCalls) 'ダイアログの内容を作るだけでは書き込まない'
+    $r = Invoke-TApi POST control @{ action = 'publish'; resume = 'none' }
+    Assert-Equal '200|Published' "$($r.Status)|$($r.Body.status.staging.status)"
+    Assert-Equal 'POST pause,PUT schema' (Get-TCalls) '再開しないを選ぶと start しない'
+    Assert-True (@($r.Body.log).Count -gt 0) '実行のログ'
+    $r = Invoke-TApi POST control @{ action = 'undo'; resume = 'restart' }
+    Assert-Equal '200|Undone' "$($r.Status)|$($r.Body.status.staging.status)"
+    Assert-Equal 'POST pause,PUT schema,PUT schema,POST restart' (Get-TCalls)
+    $live = InModule { param($j) ConvertTo-CssSchemaModel -Json $j } (Get-TLiveSchema)
+    Assert-Equal 'Trim([department])' $live.Effective['Department'].Expression
+}
+Test-It '再開の方法と操作は決めたものだけ受け付ける' {
+    $before = Get-TCalls
+    Assert-Equal 400 (Invoke-TApi POST control @{ action = 'resume'; resume = 'ForceDeletes' }).Status
+    $r = Invoke-TApi POST control @{ action = 'delete' }
+    Assert-Equal 400 $r.Status
+    Assert-True ($r.Body.error -like '*知らない操作*') $r.Body.error
+    Assert-Equal $before (Get-TCalls) '書き込まない'
+}
+Test-It '式エディター: 編集中の式から参照する属性と種類を拾う（文字列の中の [ ] は属性にしない）' {
+    $d = InModule { New-CssDraftMapping -Target Department -Expression ' Join(" ", [department], "[x]", [title]) ' }
+    Assert-Equal 'Function|department,title' "$($d.Type)|$($d.Attributes -join ',')"
+    $d = InModule { New-CssDraftMapping -Target Department -Expression '[company]' }
+    Assert-Equal 'Attribute|company|company' "$($d.Type)|$($d.Name)|$($d.Attributes -join ',')"
+    $d = InModule { New-CssDraftMapping -Target Department -Expression '"営業"' }
+    Assert-Equal 'Constant|営業|' "$($d.Type)|$($d.Name)|$($d.Attributes -join ',')"
+}
+Test-It '式エディター: 保存せずにサンプルのユーザーで評価する' {
+    $r = Invoke-TApi POST control @{ action = 'start' }
+    Assert-Equal 200 $r.Status
+    $r = Invoke-TApi POST evaluate @{ target = 'Department'; expression = 'Join(" ", Trim([department]), "(staged)")'; identity = 'u1' }
+    Assert-Equal 200 $r.Status ($r.Body.error)
+    Assert-Equal 'Changed|Sales|Sales (staged)|Sales' "$($r.Body.row.Status)|$($r.Body.row.Before)|$($r.Body.row.After)|$($r.Body.row.Entra)"
+    Assert-Equal 'u1|True|True' "$($r.Body.user.sam)|$($r.Body.scope.before)|$($r.Body.scope.after)"
+    Assert-Equal 'department= Sales ' (@($r.Body.inputs | ForEach-Object { "$($_.name)=$($_.values -join ';')" }) -join ',')
+    $m = (Invoke-TApi GET mappings).Body
+    Assert-Equal 'Trim([department])' ($m.rows | Where-Object target -eq 'Department').expression '保存しない'
+    Assert-Equal 400 (Invoke-TApi POST evaluate @{ target = 'Department'; expression = ' '; identity = 'u1' }).Status '空の式'
+    Assert-Equal 400 (Invoke-TApi POST evaluate @{ target = 'Department'; expression = '[title]'; identity = 'nobody' }).Status 'いないユーザー'
+}
+Test-It 'ユーザーの一覧: スコープ内を先に、検索で絞る' {
+    $r = (Invoke-TApi GET users).Body
+    Assert-Equal 'snapshot' $r.source
+    Assert-True ($r.users[0].before -or $r.users[0].after) 'スコープ内が先'
+    $r = (Invoke-TApi GET users -Query @{ q = 'User Four' }).Body
+    Assert-Equal 'u4' (@($r.users).sam -join ',')
+}
+Test-It '単体テストと全体実行の本体: 結果とレポートの URL を返す' {
+    $job = [hashtable]::Synchronized(@{ Id = 't1'; Kind = 'user'; State = 'running'; Identity = 'u4'; AllMappings = $false; Targets = @('Department'); Progress = [hashtable]::Synchronized(@{}) })
+    InModule { param($s, $j) Invoke-CssWebJobBody -Shared $s -Job $j } $script:WebShared, $job
+    Assert-Equal 'done' $job.State $job.Error
+    Assert-Equal 'u4|Department' "$($job.Result.user.SamAccountName)|$(@($job.Result.user.Attributes).Target -join ',')"
+    $job = [hashtable]::Synchronized(@{ Id = 't2'; Kind = 'diff'; State = 'running'; AllMappings = $false; Targets = @(); Progress = [hashtable]::Synchronized(@{}) })
+    InModule { param($s, $j) Invoke-CssWebJobBody -Shared $s -Job $j } $script:WebShared, $job
+    Assert-Equal 'done' $job.State $job.Error
+    Assert-True ($job.Result.reportUrl -match '^/reports/diff-\d{8}-\d{6}\.html$') $job.Result.reportUrl
+    Assert-True (Test-Path $job.Result.htmlPath) 'レポート'
+    Assert-True ($job.Progress.Total -gt 0) "進捗: $($job.Progress.Done)/$($job.Progress.Total)"
+}
+Test-It '単体テストは別の実行空間で動かす。実行中は次を始めない。属性名でないものは捨てる' {
+    $s = $script:WebShared
+    $s.Job = @{ State = 'running'; Kind = 'diff' }
+    $r = Invoke-TApi POST job-start @{ kind = 'user'; identity = 'u4' }
+    Assert-Equal 400 $r.Status
+    Assert-True ($r.Body.error -like '*全体実行の途中*') $r.Body.error
+    Assert-Equal 400 (Invoke-TApi POST control @{ action = 'pause' }).Status '実行中は同期の制御もしない'
+    $s.Job = $null
+    $saved = $s.ModulePath
+    $s.ModulePath = Join-Path $tmp 'no-such-module.psd1'
+    try {
+        $r = Invoke-TApi POST job-start @{ kind = 'user'; identity = 'u4'; targets = @('Department', 'Title; rm -rf') }
+        Assert-Equal '200|Department' "$($r.Status)|$(@($r.Body.targets) -join ',')"
+        $deadline = (Get-Date).AddSeconds(30)
+        do { Start-Sleep -Milliseconds 200; $j = (Invoke-TApi GET job).Body } while ($j.state -eq 'running' -and (Get-Date) -lt $deadline)
+        Assert-Equal 'error' $j.state '別の実行空間でモジュールを読み込めなければ、エラーとして返す'
+        Assert-True $j.error 'エラーの内容'
+    }
+    finally { $s.ModulePath = $saved }
+}
+Test-It 'Pode: 127.0.0.1 だけで待ち受け、Host とトークンを確かめる' {
+    if (-not (Get-Module -ListAvailable Pode)) { Write-Host '      （Pode がないので飛ばします）'; return }
+    $probe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $probe.Start(); $port = $probe.LocalEndpoint.Port; $probe.Stop()
+    $w = Join-Path $tmp 'ws-pode'
+    $script = @"
+`$ErrorActionPreference = 'Stop'
+Import-Module '$($root -replace "'", "''")/src/CloudSyncStaging/CloudSyncStaging.psd1'
+& (Get-Module CloudSyncStaging) { `$script:CssConnection = [pscustomobject]@{ TenantId = 't'; ClientId = 'c'; ServicePrincipalId = 'sp'; ConfigurationName = 'contoso.example'; JobId = 'AD2AADProvisioning.abc.def' } }
+Start-CssWebUI -WorkspacePath '$($w -replace "'", "''")' -AdSnapshotPath '$($snapPath -replace "'", "''")' -Port $port -NoBrowser
+"@
+    $sp = Join-Path $tmp 'pode-smoke.ps1'
+    Set-Content -LiteralPath $sp -Value $script -Encoding utf8
+    $proc = Start-Process pwsh -ArgumentList '-NoProfile', '-File', $sp -PassThru -WindowStyle Hidden
+    $http = [System.Net.Http.HttpClient]::new()
+    try {
+        $base = "http://127.0.0.1:$port"
+        $html = $null
+        $deadline = (Get-Date).AddSeconds(60)
+        while (-not $html -and (Get-Date) -lt $deadline) { try { $html = $http.GetStringAsync("$base/").GetAwaiter().GetResult() } catch { Start-Sleep -Milliseconds 500 } }
+        Assert-True $html '画面を返す'
+        $token = [regex]::Match($html, 'name="css-token" content="([0-9A-F]{64})"').Groups[1].Value
+        Assert-Equal 64 $token.Length 'トークンを画面に入れる'
+        $send = {
+            param([string]$Method, [string]$Path, [hashtable]$Headers = @{}, [string]$Body)
+            $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::new($Method), "$base$Path")
+            foreach ($k in $Headers.Keys) { if ($k -eq 'Host') { $req.Headers.Host = $Headers[$k] } else { $null = $req.Headers.TryAddWithoutValidation($k, $Headers[$k]) } }
+            if ($Body) { $req.Content = [System.Net.Http.StringContent]::new($Body, [System.Text.Encoding]::UTF8, 'application/json') }
+            $res = $http.SendAsync($req).GetAwaiter().GetResult()
+            [pscustomobject]@{ Code = [int]$res.StatusCode; Text = $res.Content.ReadAsStringAsync().GetAwaiter().GetResult(); Headers = $res.Headers }
+        }
+        Assert-Equal 403 (& $send GET '/api/status').Code 'トークンなし'
+        Assert-Equal 403 (& $send GET '/api/status' @{ 'X-Css-Token' = 'x' * 64 }).Code '違うトークン'
+        Assert-Equal 403 (& $send GET '/' @{ Host = "evil.example:$port" }).Code 'ほかのホスト名（DNS リバインディング）'
+        Assert-Equal 403 (& $send GET '/api/status' @{ 'X-Css-Token' = $token; Origin = 'http://evil.example' }).Code 'ほかのサイトから'
+        $r = & $send GET '/api/status' @{ 'X-Css-Token' = $token }
+        Assert-Equal 200 $r.Code
+        Assert-Equal 'contoso.example' ($r.Text | ConvertFrom-Json).configuration
+        $r = & $send POST '/api/control' @{ 'X-Css-Token' = $token } '{"action":"日本語の操作"}'
+        Assert-Equal 400 $r.Code
+        Assert-True (($r.Text | ConvertFrom-Json).error -like '*日本語の操作*') "UTF-8 の往復: $($r.Text)"
+        Assert-Equal 404 (& $send GET '/assets/..%2Fapp.html').Code 'アセットは決めたものだけ'
+        Assert-Equal 404 (& $send GET '/reports/state.json').Code 'レポートは決めた名前だけ'
+        Assert-Equal 200 (& $send POST '/api/shutdown' @{ 'X-Css-Token' = $token } '{}').Code
+        Assert-True ($proc.WaitForExit(30000)) '「終了」でサーバーが止まる'
+    }
+    finally {
+        $http.Dispose()
+        if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+    }
 }
 #endregion
 

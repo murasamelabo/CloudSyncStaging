@@ -137,6 +137,7 @@ function Invoke-CssDiff {
         $attrs = Get-CssRequiredAdAttribute -SchemaPath $ctx.Before.Path, $ctx.After.Path
         $bases = if ($SearchBase) { $SearchBase } else { Get-CssSearchBase -Models $ctx.Before, $ctx.After }
         Write-Host "AD を読みます: $(if ($bases) { $bases -join '; ' } else { 'ドメイン全体' })"
+        Update-CssProgress @{ Phase = 'AD を読んでいます' }
         @(Read-CssAdUser -Server $Server -Credential $Credential -SearchBase $bases -Attributes $attrs)
     }
     Write-Host "AD のユーザー: $($objects.Count) 件"
@@ -150,6 +151,7 @@ function Invoke-CssDiff {
     # Entra
     $index = $null
     if (-not $SkipEntra) {
+        Update-CssProgress @{ Phase = 'Entra のユーザーを読んでいます' }
         $anchors = @($relevant | ForEach-Object { Get-CssSourceAnchor $_.Ad })
         $upns = @($relevant | Where-Object { -not $_.Before.InScope -and $_.After.InScope } | ForEach-Object { @(Get-CssAdValue $_.Ad 'userPrincipalName')[0] })
         $index = Get-CssEntraUserIndex -Anchors $anchors -UserPrincipalNames $upns -Mode $EntraLookup
@@ -170,6 +172,7 @@ function Invoke-CssDiff {
             $isRelevant = $s.Before.InScope -ne $false -or $s.After.InScope -ne $false
             if (-not $isRelevant) { $counts['OutOfScope']++; if (-not $IncludeOutOfScope) { continue } }
             Write-Progress -Activity '差分の評価' -Status "$i / $($scoped.Count)（API $($script:CssParseStats.Api) 回、キャッシュ $($script:CssParseStats.Cache) 回）" -PercentComplete ([int](100 * $i / [math]::Max(1, $scoped.Count)))
+            Update-CssProgress @{ Phase = '評価しています'; Done = $i; Total = $scoped.Count; Current = @(Get-CssAdValue $s.Ad 'sAMAccountName')[0] }
             $u = Invoke-CssUserDiff -AdObject $s.Ad -Before $ctx.Before -After $ctx.After -Targets $ctx.Targets -Domain $ctx.Domain -EntraIndex $index -ScopeBefore $s.Before -ScopeAfter $s.After
             if ($isRelevant) { $counts[$u.Category]++ }
             $users.Add($u)
@@ -224,15 +227,45 @@ function Invoke-CssDiff {
     $stamp = '{0:yyyyMMdd-HHmmss}' -f $started
     $jsonPath = Join-Path $outDir "diff-$stamp.json"
     $csvPath = Join-Path $outDir "diff-$stamp.csv"
+    $htmlPath = Join-Path $outDir "diff-$stamp.html"
     $result | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $jsonPath -Encoding utf8
     $csvRows = @($users | ForEach-Object { ConvertTo-CssDiffCsvRow -User $_ -IncludeUnchanged:$IncludeUnchanged })
     if ($csvRows.Count) { $csvRows | Export-Csv -LiteralPath $csvPath -Encoding utf8BOM }
     else { Set-Content -LiteralPath $csvPath -Value '"Category","SamAccountName","UserPrincipalName","DistinguishedName","EntraId","Attribute","Status","Before","After","Entra","EntraWillChange","Error","Note"' -Encoding utf8BOM }
+    Write-CssReportFile -Diff $result -Path $htmlPath
 
     Write-Host ('分類: ' + (($counts.GetEnumerator() | ForEach-Object { "$($script:CssCategoryLabels[$_.Key]) $($_.Value)" }) -join '、'))
     Write-Host "parseExpression: API $($summary.Api) 回（$($summary.ApiSec) 秒）、キャッシュ $($summary.CacheHits) 回、ローカル $($summary.Local) 回。全体 $($summary.ElapsedSec) 秒"
+    Write-Host "HTML: $htmlPath"
     Write-Host "JSON: $jsonPath"
     Write-Host "CSV: $csvPath"
     $result | Add-Member -NotePropertyName JsonPath -NotePropertyValue $jsonPath
-    $result | Add-Member -NotePropertyName CsvPath -NotePropertyValue $csvPath -PassThru
+    $result | Add-Member -NotePropertyName CsvPath -NotePropertyValue $csvPath
+    $result | Add-Member -NotePropertyName HtmlPath -NotePropertyValue $htmlPath -PassThru
+}
+
+function Export-CssDiffReport {
+    <#
+    .SYNOPSIS
+        差分の JSON（Invoke-CssDiff が書き出したもの）から、単一ファイルの HTML レポートを作る。作ったファイルのパスを返す。
+    .DESCRIPTION
+        Invoke-CssDiff は HTML も書き出すので、これは JSON から作り直すときに使う。
+        レポートは差分のデータを JSON で埋め込んだ 1 つのファイルで、ブラウザーで開くと、分類や属性での絞り込み、検索、
+        ユーザーごとの属性の変更前後と Entra の現在値の比較ができる。外部のファイルやネットワークには何も取りに行かない。
+    .EXAMPLE
+        Export-CssDiffReport -Path .\staging\reports\diff-20261218-111451.json
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory, ValueFromPipelineByPropertyName)][Alias('JsonPath')][string]$Path,
+        [string]$OutputPath
+    )
+    process {
+        $full = (Resolve-Path -LiteralPath $Path).ProviderPath
+        $diff = Get-Content -LiteralPath $full -Raw | ConvertFrom-Json -Depth 50 -DateKind String
+        if ($diff.Format -ne 'CloudSyncStaging.Diff/1') { throw "差分の JSON の形式が違います: $($diff.Format)" }
+        $out = if ($OutputPath) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath) } else { [System.IO.Path]::ChangeExtension($full, '.html') }
+        Write-CssReportFile -Diff $diff -Path $out
+        $out
+    }
 }
