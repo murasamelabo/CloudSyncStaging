@@ -8,6 +8,7 @@ Entra Cloud Sync には Entra ID Connect のステージングモードがない
 - 開発の状況: 開発ステップ 5（仕上げ）まで。CLI、HTML のレポート、Web UI（式ビルダーを含む）を検証テナントで通しで試した
 - 対象: ユーザーだけ（グループ、連絡先は対象外）
 - 試す環境の作り方とデモの手順: [demo/README.md](demo/README.md)
+- ブログ記事（下書き）: [docs/blog/article.md](docs/blog/article.md)。手順ごとのスクリーンショットと動画は [docs/blog](docs/blog/README.md)
 
 ![Web UI。上の帯に同期ジョブとステージングの状態、下に式エディター](docs/screenshots/03-staging.png)
 
