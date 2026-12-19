@@ -10,7 +10,7 @@ CloudSyncStaging を試すための、検証用の環境の作り方とデモの
 | AD | 検証用のドメイン。デモ用の OU とユーザー（`New-CssDemoAdData.ps1` で作る） |
 | エージェントのサーバー | ドメインに参加した Windows Server に、Cloud Sync のプロビジョニング エージェントを入れる |
 | Entra ID | 検証用のテナント。Cloud Sync の構成（スコープは OU「CloudSync Pilot」だけ） |
-| Entra ID | アプリ登録（パブリック クライアント。CloudSyncStaging がデバイスコードでサインインする） |
+| Entra ID | アプリ登録（パブリック クライアント。リダイレクト URI は `http://localhost`。CloudSyncStaging がブラウザーでサインインする）。`tools/Register-CssApp.ps1` で作れる（リポジトリの [README の「事前準備（アプリ登録）」](../README.md#事前準備アプリ登録)） |
 | ツールを動かす PC | PowerShell 7.5 以降、Pode（Web UI を使うとき）。AD に届かなければ、AD のスナップショットを使う |
 
 ## 1. AD にデモ用の OU とユーザーを作る

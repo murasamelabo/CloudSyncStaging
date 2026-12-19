@@ -8,12 +8,12 @@
     CompatiblePSEditions = @('Core')
     FunctionsToExport    = @(
         'Connect-CssGraph', 'Disconnect-CssGraph', 'Get-CssSyncJobStatus',
-        'Save-CssJobSchema', 'Get-CssUserMapping', 'Set-CssUserMapping', 'Compare-CssSchema',
+        'Save-CssJobSchema', 'Get-CssUserMapping', 'Set-CssUserMapping', 'Compare-CssSchema', 'Import-CssProposedSchema',
         'Get-CssAdUser', 'Export-CssAdSnapshot', 'Get-CssRequiredAdAttribute',
         'Test-CssUser', 'Invoke-CssDiff', 'Export-CssDiffReport',
         'Start-CssStaging', 'Publish-CssStaging', 'Undo-CssStaging', 'Get-CssStagingState',
         'Suspend-CssSyncJob', 'Resume-CssSyncJob',
-        'Start-CssWebUI'
+        'Start-CssWebUI', 'Set-CssLanguage', 'Get-CssLanguage'
     )
     CmdletsToExport      = @()
     VariablesToExport    = @()

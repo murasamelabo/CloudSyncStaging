@@ -100,24 +100,24 @@ function Test-CssInScope {
     <#
     .SYNOPSIS
         AD のユーザー 1 件がスコープに入るかを判定する。
-        戻り値: InScope（true / false / $null=判定できない）、Reason（入らない理由。日本語）
+        戻り値: InScope（true / false / $null=判定できない）、Reason（入らない理由。表示の言語で）
     #>
     param([Parameter(Mandatory)]$AdObject, [Parameter(Mandatory)]$Model)
     $type = $AdObject.ObjectType
     if (-not $Model.ObjectMappings.Contains($type)) {
-        return [pscustomobject]@{ InScope = $false; Reason = "オブジェクトの種類 $type の object mapping がない" }
+        return [pscustomobject]@{ InScope = $false; Reason = (Get-CssText "オブジェクトの種類 $type の object mapping がない" "No object mapping for the object type $type") }
     }
     $om = $Model.ObjectMappings[$type]
-    if (-not $om.Enabled) { return [pscustomobject]@{ InScope = $false; Reason = "object mapping「$($om.Name)」が無効" } }
+    if (-not $om.Enabled) { return [pscustomobject]@{ InScope = $false; Reason = (Get-CssText "object mapping「$($om.Name)」が無効" "The object mapping `"$($om.Name)`" is disabled") } }
 
     if ($Model.ContainerFilter.Count) {
         $hit = $Model.ContainerFilter | Where-Object { Test-CssDnUnder $AdObject.DistinguishedName $_ } | Select-Object -First 1
-        if (-not $hit) { return [pscustomobject]@{ InScope = $false; Reason = 'OU のスコープ外' } }
+        if (-not $hit) { return [pscustomobject]@{ InScope = $false; Reason = (Get-CssText 'OU のスコープ外' 'Outside the OU scope') } }
     }
     if ($Model.GroupFilter.Count) {
         $memberOf = @(Get-CssAdValue $AdObject 'memberOf')
         $hit = $Model.GroupFilter | Where-Object { $g = $_; $memberOf | Where-Object { $_ -ieq $g } } | Select-Object -First 1
-        if (-not $hit) { return [pscustomobject]@{ InScope = $false; Reason = 'グループのスコープ外（対象のグループの直接のメンバーでない）' } }
+        if (-not $hit) { return [pscustomobject]@{ InScope = $false; Reason = (Get-CssText 'グループのスコープ外（対象のグループの直接のメンバーでない）' 'Outside the group scope (not a direct member of an included group)') } }
     }
 
     if (-not $om.ScopeGroups -or @($om.ScopeGroups).Count -eq 0) { return [pscustomobject]@{ InScope = $true; Reason = $null } }
@@ -127,13 +127,13 @@ function Test-CssInScope {
         $groupOk = $true
         foreach ($c in @($g.clauses)) {
             $r = Test-CssScopeClause $AdObject $c
-            if ($null -eq $r) { $unknown = $true; $groupOk = $false; $failures.Add("$($g.name): 判定できない演算子 $($c.operatorName)"); break }
-            if (-not $r) { $groupOk = $false; $failures.Add("$($g.name): $(Format-CssScopeClause $c) を満たさない"); break }
+            if ($null -eq $r) { $unknown = $true; $groupOk = $false; $failures.Add((Get-CssText "$($g.name): 判定できない演算子 $($c.operatorName)" "$($g.name): cannot evaluate the operator $($c.operatorName)")); break }
+            if (-not $r) { $groupOk = $false; $clause = Format-CssScopeClause $c; $failures.Add((Get-CssText "$($g.name): $clause を満たさない" "$($g.name): does not meet $clause")); break }
         }
         if ($groupOk) { return [pscustomobject]@{ InScope = $true; Reason = $null } }
     }
     [pscustomobject]@{
         InScope = if ($unknown) { $null } else { $false }
-        Reason  = 'スコープフィルター: ' + ($failures -join ' / ')
+        Reason  = (Get-CssText 'スコープフィルター: ' 'Scoping filter: ') + ($failures -join ' / ')
     }
 }

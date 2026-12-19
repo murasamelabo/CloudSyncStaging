@@ -17,14 +17,20 @@ function ConvertTo-CssReportHtml {
         差分（Invoke-CssDiff の結果、またはその JSON を読んだもの）から、単一ファイルの HTML を作る。
     .NOTES
         JSON は < > & ' " を \uXXXX にして埋め込む（script 要素を閉じられないようにする）。
+        表示の言語は差分を作ったときの言語（Language）。なければ今の言語。
     #>
     param([Parameter(Mandatory)]$Diff)
+    $lang = Resolve-CssLanguage "$($Diff.Language)"
+    if (-not $lang) { $lang = Resolve-CssLanguage "$script:CssLanguage" }
+    if (-not $lang) { $lang = 'ja' }
     $data = $Diff | Select-Object * -ExcludeProperty JsonPath, CsvPath, HtmlPath
     $json = $data | ConvertTo-Json -Depth 20 -Compress -EscapeHandling EscapeHtml
     $stamp = ''
-    try { $stamp = ([datetimeoffset]::Parse("$($Diff.GeneratedAt)")).LocalDateTime.ToString('yyyy/MM/dd HH:mm') } catch { }
-    $title = (@('Cloud Sync 差分レポート', $Diff.Configuration, $stamp) | Where-Object { $_ }) -join ' - '
+    try { $stamp = ([datetimeoffset]::Parse("$($Diff.GeneratedAt)")).LocalDateTime.ToString($(if ($lang -eq 'en') { 'yyyy-MM-dd HH:mm' } else { 'yyyy/MM/dd HH:mm' })) } catch { }
+    $name = if ($lang -eq 'en') { 'Cloud Sync diff report' } else { 'Cloud Sync 差分レポート' }
+    $title = (@($name, $Diff.Configuration, $stamp) | Where-Object { $_ }) -join ' - '
     (Get-CssWebAsset 'report.html').
+    Replace('__CSS_LANG__', $lang).
     Replace('/*__CSS_PRIMER_CSS__*/', (Get-CssWebAsset 'primer.css')).
     Replace('/*__CSS_COMMON_CSS__*/', (Get-CssWebAsset 'common.css')).
     Replace('/*__CSS_OCTICONS_JS__*/', (Get-CssWebAsset 'octicons.js')).

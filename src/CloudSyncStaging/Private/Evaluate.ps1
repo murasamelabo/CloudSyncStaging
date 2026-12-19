@@ -3,11 +3,17 @@
 # - source.type が Attribute（属性をそのまま流す）と Constant（定数）は、ローカルで値を決める
 # - それ以外（関数）は Graph の parseExpression で評価する。式と入力の組み合わせでキャッシュする
 # - %DomainFQDN%、%DomainNetBios% は送る前にドメインの値へ置き換える（parseExpression には値がない）
+# - IIF の空の引数は、parseExpression が受け付けないので、目印の文字列にして送り、結果の目印を「値なし」に戻す
+# - 多くのユーザーを評価するときは、まだキャッシュにない呼び出しを前もって並列で行う（Invoke-CssParsePrefetch）
 
 $script:CssParseCache = @{}
 $script:CssParseCachePath = $null
 $script:CssParseCacheDirty = $false
 $script:CssParseStats = @{ Api = 0; Cache = 0; Local = 0; ApiMs = 0 }
+$script:CssParsePrefetched = $null
+$script:CssModuleManifest = Join-Path (Split-Path $PSScriptRoot -Parent) 'CloudSyncStaging.psd1'
+$script:CssDefaultThrottleLimit = 4
+$script:CssNoValueMarker = '__CSS_NO_VALUE__'
 
 # 進み具合の受け皿（Web UI が使う）。ハッシュテーブルを入れると、差分の評価がそこに進み具合を書く
 $script:CssProgress = $null
@@ -37,9 +43,11 @@ $script:CssParseInvoker = {
     [pscustomobject]@{
         Ok     = [bool]($b.parsingSucceeded -and $b.evaluationSucceeded)
         Values = @($b.evaluationResult | Where-Object { $null -ne $_ } | ForEach-Object { "$_" })
-        Error  = if ($b.parsingSucceeded -and $b.evaluationSucceeded) { $null } elseif ($b.error) { "$($b.error.code): $($b.error.message)" } else { '評価に失敗（理由なし）' }
+        Error  = if ($b.parsingSucceeded -and $b.evaluationSucceeded) { $null } elseif ($b.error) { "$($b.error.code): $($b.error.message)" } else { Get-CssText '評価に失敗（理由なし）' 'Evaluation failed (no reason given)' }
     }
 }
+# 並列の呼び出しで、テストの代わりの処理を使っているかを見分けるため、既定の処理を覚えておく
+$script:CssDefaultParseInvoker = $script:CssParseInvoker
 
 function Initialize-CssParseCache {
     <# キャッシュをファイルから読む（作業フォルダーの cache/parse-cache.json） #>
@@ -75,7 +83,7 @@ function Get-CssVariableValue {
         'DomainFQDN' { if ($Domain) { $Domain.Fqdn } }
         'DomainNetBios' { if ($Domain) { $Domain.NetBiosName } }
     }
-    if (-not $v) { throw "変数 %$Name% の値がありません（AD のドメインの情報が要ります）" }
+    if (-not $v) { throw (Get-CssText "変数 %$Name% の値がありません（AD のドメインの情報が要ります）" "No value for the variable %$Name% (the AD domain information is required)") }
     $v
 }
 
@@ -126,8 +134,8 @@ function Resolve-CssErrorFunctionResult {
     if ($v -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') { return $Result }
     foreach ($p in @($Properties)) { if (@($p.value) -contains $v) { return $Result } }
     $messages = @([regex]::Matches($Expression, '(?<![A-Za-z0-9_])Error\s*\(\s*"((?:[^"\\]|\\.)*)"\s*\)') | ForEach-Object { $_.Groups[1].Value -replace '\\(.)', '$1' } | Sort-Object -Unique)
-    $msg = if ($messages.Count -eq 1) { "Error 関数が選ばれました: $($messages[0])" } else { 'Error 関数が選ばれました' }
-    [pscustomobject]@{ Ok = $false; Values = @(); Error = "$msg（同期では、このオブジェクトはエラーになり、同期されません）"; By = $Result.By }
+    $msg = if ($messages.Count -eq 1) { Get-CssText "Error 関数が選ばれました: $($messages[0])" "The Error function was selected: $($messages[0])" } else { Get-CssText 'Error 関数が選ばれました' 'The Error function was selected' }
+    [pscustomobject]@{ Ok = $false; Values = @(); Error = (Get-CssText "$msg（同期では、このオブジェクトはエラーになり、同期されません）" "$msg (sync fails for this object, and it is not synced)"); By = $Result.By }
 }
 
 function Invoke-CssMappingEvaluation {
@@ -153,32 +161,255 @@ function Invoke-CssMappingEvaluation {
         catch { $result = [pscustomobject]@{ Ok = $false; Values = @(); Error = $_.Exception.Message; By = 'local' } }
     }
     else {
-        try { $expr = Resolve-CssExpressionVariable -Expression $Mapping.Expression -Domain $Domain }
-        catch { return [pscustomobject]@{ Ok = $false; Values = @(); Error = $_.Exception.Message; By = 'local'; NoFlow = $false } }
-        $props = @(Get-CssExpressionInput -AttributeNames $Mapping.Attributes -AdObject $AdObject)
-        $key = Get-CssCacheKey -Expression $expr -Properties $props
-        if ($script:CssParseCache.ContainsKey($key)) {
-            $script:CssParseStats.Cache++
-            $c = $script:CssParseCache[$key]
-            $result = [pscustomobject]@{ Ok = [bool]$c.Ok; Values = @($c.Values); Error = $c.Error; By = 'cache' }
+        $req = Get-CssParseRequest -Mapping $Mapping -AdObject $AdObject -Domain $Domain
+        if ($req.Error) { return [pscustomobject]@{ Ok = $false; Values = @(); Error = $req.Error; By = 'local'; NoFlow = $false; Note = $null } }
+        $result = Get-CssParseResult $req
+        $note = $null
+        if ($req.Rewritten) {
+            $result = Resolve-CssNoValueResult $result
+            $note = Get-CssText 'IIF の空の引数（値なし）は parseExpression が受け付けないため、目印の文字列に置き換えて評価した' 'parseExpression does not accept empty IIF arguments (no value), so the tool replaced them with a marker string for the evaluation'
         }
-        else {
-            $script:CssParseStats.Api++
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $r = & $script:CssParseInvoker $expr $props
-            $script:CssParseStats.ApiMs += $sw.ElapsedMilliseconds
-            $script:CssParseCache[$key] = [pscustomobject]@{ Ok = $r.Ok; Values = @($r.Values); Error = $r.Error }
-            $script:CssParseCacheDirty = $true
-            $result = [pscustomobject]@{ Ok = $r.Ok; Values = @($r.Values); Error = $r.Error; By = 'api' }
-        }
-        $result = Resolve-CssErrorFunctionResult -Expression $expr -Properties $props -Result $result
+        $result = Resolve-CssErrorFunctionResult -Expression $req.Expression -Properties $req.Properties -Result $result
+        $result | Add-Member -NotePropertyName Note -NotePropertyValue $note -Force
     }
+    if (-not $result.PSObject.Properties['Note']) { $result | Add-Member -NotePropertyName Note -NotePropertyValue $null }
     $noFlow = $false
     if ($result.Ok -and @($result.Values).Count -eq 0) {
         if ($Mapping.DefaultValue) { $result.Values = @($Mapping.DefaultValue) }
         elseif ($Mapping.Expression -match '^\s*IgnoreFlowIfNullOrEmpty\(') { $noFlow = $true }
     }
     $result | Add-Member -NotePropertyName NoFlow -NotePropertyValue $noFlow -PassThru
+}
+
+function ConvertTo-CssParseableExpression {
+    <#
+    .SYNOPSIS
+        IIF の空の引数を、目印の文字列（"__CSS_NO_VALUE__"）に置き換える。
+        parseExpression は、IIF の 2 番目か 3 番目の引数が空だと ExpressionInvalid（A required parameter is missing）を返す
+        （既定の LastPasswordChangeTimestamp の式など。2026-12-18 Zava で確認）。ほかの関数（Join、FormatDateTime など）の空の引数は受け付けるので、そのままにする。
+        戻り値: Expression（送る式）、Rewritten（置き換えたか）
+    #>
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Expression)
+    $s = $Expression
+    $inserts = [System.Collections.Generic.List[int]]::new()
+    $stack = [System.Collections.Generic.Stack[object]]::new()
+    $i = 0
+    while ($i -lt $s.Length) {
+        $c = $s[$i]
+        if ($c -eq '"') {
+            # 文字列の定数は読み飛ばす（\" は文字列の中の引用符）
+            $i++
+            while ($i -lt $s.Length -and $s[$i] -ne '"') { if ($s[$i] -eq '\') { $i++ }; $i++ }
+            $i++
+            continue
+        }
+        if ($c -eq '[') {
+            $end = $s.IndexOf(']', $i)
+            if ($end -lt 0) { break }
+            $i = $end + 1
+            continue
+        }
+        if ($c -eq '(') {
+            $j = $i - 1
+            while ($j -ge 0 -and [char]::IsWhiteSpace($s[$j])) { $j-- }
+            $k = $j
+            while ($k -ge 0 -and ([char]::IsLetterOrDigit($s[$k]) -or $s[$k] -eq '_')) { $k-- }
+            $name = if ($j -gt $k) { $s.Substring($k + 1, $j - $k) } else { '' }
+            $stack.Push([pscustomobject]@{ Name = $name; ArgStart = $i + 1; ArgIndex = 0 })
+            $i++
+            continue
+        }
+        if (($c -eq ',' -or $c -eq ')') -and $stack.Count) {
+            $top = $stack.Peek()
+            $arg = $s.Substring($top.ArgStart, $i - $top.ArgStart)
+            if (-not $arg.Trim() -and $top.Name -ieq 'IIF' -and $top.ArgIndex -ge 1) { $inserts.Add($i) }
+            if ($c -eq ',') { $top.ArgIndex++; $top.ArgStart = $i + 1 } else { $null = $stack.Pop() }
+        }
+        $i++
+    }
+    if ($inserts.Count -eq 0) { return [pscustomobject]@{ Expression = $Expression; Rewritten = $false } }
+    $sb = [System.Text.StringBuilder]::new($s)
+    foreach ($pos in ($inserts | Sort-Object -Descending)) { $null = $sb.Insert($pos, " `"$script:CssNoValueMarker`"") }
+    [pscustomobject]@{ Expression = $sb.ToString(); Rewritten = $true }
+}
+
+function Resolve-CssNoValueResult {
+    <# 目印の文字列（IIF の空の引数）を「値なし」に戻す。目印が値の一部になったときは、評価できないものとする #>
+    param([Parameter(Mandatory)]$Result)
+    if (-not $Result.Ok) { return $Result }
+    $vals = @($Result.Values)
+    if (@($vals | Where-Object { "$_" -ne $script:CssNoValueMarker -and "$_".Contains($script:CssNoValueMarker) }).Count) {
+        return [pscustomobject]@{ Ok = $false; Values = @(); Error = (Get-CssText 'IIF の空の引数（値なし）がほかの値とつながるため、評価できません' 'Cannot evaluate: an empty IIF argument (no value) is joined with other values'); By = $Result.By }
+    }
+    [pscustomobject]@{ Ok = $true; Values = @($vals | Where-Object { "$_" -ne $script:CssNoValueMarker }); Error = $null; By = $Result.By }
+}
+
+function Get-CssParseRequest {
+    <#
+    .SYNOPSIS
+        関数の式を parseExpression で評価するのに要るもの（送る式、入力、キャッシュのキー）。
+        ローカルで値が決まるもの（[属性] だけ、定数だけ）は $null。変数の値がないときは Error に理由を入れる
+    #>
+    param([Parameter(Mandatory)]$Mapping, [Parameter(Mandatory)]$AdObject, $Domain)
+    if ($Mapping.Type -in 'Attribute', 'Constant' -and -not $Mapping.Merged) { return $null }
+    try { $expr = Resolve-CssExpressionVariable -Expression $Mapping.Expression -Domain $Domain }
+    catch { return [pscustomobject]@{ Error = $_.Exception.Message } }
+    $conv = ConvertTo-CssParseableExpression $expr
+    $props = @(Get-CssExpressionInput -AttributeNames $Mapping.Attributes -AdObject $AdObject)
+    [pscustomobject]@{
+        Expression = $conv.Expression
+        Rewritten  = $conv.Rewritten
+        Properties = $props
+        Key        = Get-CssCacheKey -Expression $conv.Expression -Properties $props
+        Error      = $null
+    }
+}
+
+function Get-CssParseResult {
+    <#
+    .SYNOPSIS
+        parseExpression の結果を、キャッシュか API から得る。戻り値: Ok、Values、Error、By（cache / api）
+        前もって並列で呼んだもの（Invoke-CssParsePrefetch）は、最初に使うときに By を api にする（逐次のときと数え方をそろえる）
+    #>
+    param([Parameter(Mandatory)]$Request)
+    $key = $Request.Key
+    if ($script:CssParseCache.ContainsKey($key)) {
+        $c = $script:CssParseCache[$key]
+        $by = 'cache'
+        if ($script:CssParsePrefetched -and $script:CssParsePrefetched.Remove($key)) { $by = 'api' }
+        else { $script:CssParseStats.Cache++ }
+        return [pscustomobject]@{ Ok = [bool]$c.Ok; Values = @($c.Values); Error = $c.Error; By = $by }
+    }
+    $script:CssParseStats.Api++
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $r = & $script:CssParseInvoker $Request.Expression $Request.Properties
+    $script:CssParseStats.ApiMs += $sw.ElapsedMilliseconds
+    $script:CssParseCache[$key] = [pscustomobject]@{ Ok = $r.Ok; Values = @($r.Values); Error = $r.Error }
+    $script:CssParseCacheDirty = $true
+    [pscustomobject]@{ Ok = $r.Ok; Values = @($r.Values); Error = $r.Error; By = 'api' }
+}
+
+function Get-CssUserParseRequest {
+    <#
+    .SYNOPSIS
+        Invoke-CssUserDiff がユーザー 1 人について parseExpression に送るもの（前もって並列で呼ぶため）。
+        Invoke-CssUserDiff と同じく、変更後にスコープに入るユーザーだけ。変更前のマッピングは、変更前もスコープに入るときだけ
+    #>
+    param([Parameter(Mandatory)]$AdObject, [Parameter(Mandatory)]$Before, [Parameter(Mandatory)]$After, [string[]]$Targets, $Domain, $ScopeBefore, $ScopeAfter)
+    $sb = if ($ScopeBefore) { $ScopeBefore } else { Test-CssInScope $AdObject $Before }
+    $sa = if ($ScopeAfter) { $ScopeAfter } else { Test-CssInScope $AdObject $After }
+    if ($null -eq $sb.InScope -or $null -eq $sa.InScope -or -not $sa.InScope) { return }
+    foreach ($t in $Targets) {
+        if ($sb.InScope -and $Before.Effective.Contains($t)) { Get-CssParseRequest -Mapping $Before.Effective[$t] -AdObject $AdObject -Domain $Domain }
+        if ($After.Effective.Contains($t)) { Get-CssParseRequest -Mapping $After.Effective[$t] -AdObject $AdObject -Domain $Domain }
+    }
+}
+
+# 並列の呼び出しの作業（ランスペースごとに 1 つ）。キューから取り出して parseExpression を呼び、結果をキューに入れる
+$script:CssParseWorker = {
+    param($Connection, $InvokerText, $Queue, $Results, $Control, $Language)
+    $ErrorActionPreference = 'Stop'
+    & (Get-Module CloudSyncStaging) {
+        param($Connection, $InvokerText, $Queue, $Results, $Control, $Language)
+        $script:CssConnection = $Connection
+        # 表示の言語は、呼び出した側と同じにする（警告やエラーの文言）
+        if ($Language) { $script:CssLanguage = $Language }
+        if ($InvokerText) { $script:CssParseInvoker = [scriptblock]::Create($InvokerText) }
+        $item = $null
+        while (-not $Control.Stop -and $Queue.TryDequeue([ref]$item)) {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            try {
+                $r = & $script:CssParseInvoker $item.Expression $item.Properties
+                $Results.Enqueue([pscustomobject]@{ Key = $item.Key; Ok = [bool]$r.Ok; Values = @($r.Values); Error = $r.Error; Ms = $sw.ElapsedMilliseconds; Failure = $null })
+            }
+            catch {
+                $Control.Stop = $true
+                $Results.Enqueue([pscustomobject]@{ Key = $item.Key; Ok = $false; Values = @(); Error = $null; Ms = $sw.ElapsedMilliseconds; Failure = $_.Exception.Message })
+            }
+        }
+    } $Connection $InvokerText $Queue $Results $Control $Language
+}
+
+function Invoke-CssParsePrefetch {
+    <#
+    .SYNOPSIS
+        まだキャッシュにない parseExpression の呼び出しを、まとめて並列で行い、キャッシュに入れる。
+    .DESCRIPTION
+        同じ式と入力の組み合わせは 1 回だけ呼ぶ。ThrottleLimit が 1 以下なら何もしない（評価のときに 1 件ずつ呼ぶ）。
+        ランスペースごとにこのモジュールを読み込み、接続（トークン）は同じものを使う。429 は各ランスペースで Retry-After に従って再試行する。
+        戻り値: 呼んだ件数
+    #>
+    param([object[]]$Requests, [int]$ThrottleLimit = $script:CssDefaultThrottleLimit)
+    $script:CssParsePrefetched = [System.Collections.Generic.HashSet[string]]::new()
+    $todo = [ordered]@{}
+    foreach ($r in $Requests) {
+        if (-not $r -or $r.Error -or $todo.Contains($r.Key) -or $script:CssParseCache.ContainsKey($r.Key)) { continue }
+        $todo[$r.Key] = $r
+    }
+    $n = $todo.Count
+    if ($ThrottleLimit -le 1 -or $n -le 1) { return 0 }
+    $workers = [math]::Min($ThrottleLimit, $n)
+    $queue = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+    foreach ($r in $todo.Values) { $queue.Enqueue([pscustomobject]@{ Key = $r.Key; Expression = $r.Expression; Properties = $r.Properties }) }
+    $results = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+    $control = [hashtable]::Synchronized(@{ Stop = $false })
+    $conn = $script:CssConnection
+    # トークンの更新を 1 つのランスペースずつにするための鍵
+    if ($conn -and -not $conn.PSObject.Properties['Lock']) { $conn | Add-Member -NotePropertyName Lock -NotePropertyValue ([object]::new()) }
+    $invokerText = if ([object]::ReferenceEquals($script:CssParseInvoker, $script:CssDefaultParseInvoker)) { $null } else { $script:CssParseInvoker.ToString() }
+    $iss = [initialsessionstate]::CreateDefault2()
+    $iss.ImportPSModule($script:CssModuleManifest)
+    $pool = [runspacefactory]::CreateRunspacePool($iss)
+    $null = $pool.SetMinRunspaces(1)
+    $null = $pool.SetMaxRunspaces($workers)
+    $pool.Open()
+    $handles = @(foreach ($w in 1..$workers) {
+            $ps = [powershell]::Create()
+            $ps.RunspacePool = $pool
+            $null = $ps.AddScript($script:CssParseWorker.ToString()).AddArgument($conn).AddArgument($invokerText).AddArgument($queue).AddArgument($results).AddArgument($control).AddArgument($script:CssLanguage)
+            [pscustomobject]@{ PowerShell = $ps; Handle = $ps.BeginInvoke() }
+        })
+    $done = 0
+    $failure = $null
+    $phase = Get-CssText "parseExpression を並列で呼んでいます（$workers 本）" "Calling parseExpression in parallel ($workers at a time)"
+    try {
+        while ($true) {
+            $allDone = @($handles | Where-Object { -not $_.Handle.IsCompleted }).Count -eq 0
+            $item = $null
+            while ($results.TryDequeue([ref]$item)) {
+                $done++
+                if ($item.Failure) { if (-not $failure) { $failure = $item.Failure }; continue }
+                $script:CssParseStats.Api++
+                $script:CssParseStats.ApiMs += $item.Ms
+                $script:CssParseCache[$item.Key] = [pscustomobject]@{ Ok = $item.Ok; Values = @($item.Values); Error = $item.Error }
+                $script:CssParseCacheDirty = $true
+                $null = $script:CssParsePrefetched.Add($item.Key)
+                if ($done % 100 -eq 0) { Save-CssParseCache }
+            }
+            Write-Progress -Activity $phase -Status "$done / $n" -PercentComplete ([int](100 * $done / $n))
+            Update-CssProgress @{ Phase = $phase; Done = $done; Total = $n; Unit = (Get-CssText '回' 'calls'); Current = $null; AttrTotal = $null; AttrDone = $null }
+            if ($allDone) { break }
+            Start-Sleep -Milliseconds 200
+        }
+        foreach ($h in $handles) {
+            try { $null = $h.PowerShell.EndInvoke($h.Handle) }
+            catch { if (-not $failure) { $failure = $_.Exception.Message } }
+            foreach ($e in $h.PowerShell.Streams.Error) { if (-not $failure) { $failure = "$e" } }
+        }
+        # 再試行の警告（Graph.ps1 の Invoke-CssGraphRequest）を数える。文言は表示の言語で変わるので、日本語と英語のどちらでも数える
+        $waits = @($handles | ForEach-Object { $_.PowerShell.Streams.Warning } | Where-Object { $_.Message -match '再試行|retry|retried' }).Count
+        if ($waits) { Write-Warning (Get-CssText "parseExpression の並列の呼び出しで、Graph が HTTP 429 などを返し、待って再試行したことが $waits 回ありました" "Retries after HTTP 429 or a similar status from Graph during the parallel parseExpression calls: $waits") }
+    }
+    finally {
+        $control.Stop = $true
+        Write-Progress -Activity $phase -Completed
+        foreach ($h in $handles) { try { if (-not $h.Handle.IsCompleted) { $h.PowerShell.Stop() } } catch { }; $h.PowerShell.Dispose() }
+        $pool.Close()
+        $pool.Dispose()
+        Save-CssParseCache
+    }
+    if ($failure) { throw (Get-CssText "parseExpression の呼び出しに失敗しました: $failure" "The parseExpression call failed: $failure") }
+    $n
 }
 
 function Get-CssSourceAnchor {

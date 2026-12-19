@@ -11,6 +11,23 @@
 # - 日時: ISO 8601 の文字列（UTC）
 # - 複数値: 文字列の配列
 
+# 表示の言語の関数（I18n.ps1 の Get-CssText）がまだないとき（このファイルだけを読み込んだとき）の代わり。
+# 環境変数 CSS_LANGUAGE か OS の表示言語が英語なら英語、それ以外は日本語。I18n.ps1 を後で読み込むと、そちらに置き換わる
+if (-not (Get-Command Get-CssText -ErrorAction SilentlyContinue)) {
+    function Get-CssText {
+        param([Parameter(Mandatory, Position = 0)][AllowEmptyString()][string]$Ja, [Parameter(Position = 1)][AllowEmptyString()][string]$En)
+        $lang = $script:CssLanguage
+        if (-not $lang) {
+            $v = "$env:CSS_LANGUAGE".Trim().ToLowerInvariant()
+            if ($v -eq 'en' -or $v.StartsWith('en-')) { $lang = 'en' }
+            elseif ($v -eq 'ja' -or $v.StartsWith('ja-')) { $lang = 'ja' }
+            elseif ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'en') { $lang = 'en' }
+            else { $lang = 'ja' }
+        }
+        if ($lang -eq 'en' -and $PSBoundParameters.ContainsKey('En')) { $En } else { $Ja }
+    }
+}
+
 $script:CssAdBaseAttributes = @(
     'distinguishedName', 'objectClass', 'objectGUID', 'objectSid', 'mS-DS-ConsistencyGuid',
     'sAMAccountName', 'userPrincipalName', 'displayName', 'cn', 'memberOf', 'userAccountControl',
@@ -46,7 +63,7 @@ function Get-CssAdDomainInfo {
         $r = $s.FindOne()
         if ($r -and $r.Properties['netbiosname'].Count) { $netbios = [string]$r.Properties['netbiosname'][0] }
     }
-    catch { Write-Verbose "NetBIOS 名を読めませんでした: $($_.Exception.Message)" }
+    catch { Write-Verbose (Get-CssText "NetBIOS 名を読めませんでした: $($_.Exception.Message)" "Could not read the NetBIOS name: $($_.Exception.Message)") }
     New-Object psobject -Property ([ordered]@{
             DistinguishedName = $domainDn
             Fqdn              = $fqdn
@@ -173,6 +190,6 @@ function Write-CssAdSnapshot {
     $json = $snapshot | ConvertTo-Json -Depth 10
     $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     [System.IO.File]::WriteAllText($full, $json, (New-Object System.Text.UTF8Encoding($false)))
-    Write-Verbose "AD のユーザー $($objects.Count) 件を書き出しました: $full"
+    Write-Verbose (Get-CssText "AD のユーザー $($objects.Count) 件を書き出しました: $full" "Wrote $($objects.Count) AD users: $full")
     $full
 }

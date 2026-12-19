@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="__CSS_LANG__" data-lang-fixed>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -39,7 +39,7 @@ body.embedded .rp-head { display: none; }
 </style>
 </head>
 <body>
-<div class="rp stack" id="app"><div class="empty">読み込み中…</div></div>
+<div class="rp stack" id="app"><div class="empty" data-en="Loading…">読み込み中…</div></div>
 <script id="css-data" type="application/json">__CSS_DIFF_DATA__</script>
 <script>
 /*__CSS_OCTICONS_JS__*/
@@ -47,6 +47,8 @@ body.embedded .rp-head { display: none; }
 </script>
 <script>
 (() => {
+  // レポートの言語は、作ったときの言語に固定（html の lang と data-lang-fixed）
+  applyLang(document);
   const V = CssView, esc = V.esc;
   const D = JSON.parse(document.getElementById('css-data').textContent);
   if (window.self !== window.top) document.body.classList.add('embedded');
@@ -62,19 +64,25 @@ body.embedded .rp-head { display: none; }
   const st = { q: '', cats: new Set(), attr: '', entra: false, errors: false, all: !D.AllMappings, open: new Set() };
   const entraCount = users.filter((u) => V.arr(u.EntraChanges).length).length;
   const leaf = (p) => String(p || '').split(/[\\/]/).pop();
-  const afterSource = { proposed: 'ツールで編集したスキーマ', live: 'ジョブの現行スキーマ（ポータルでの編集など）', file: '指定したファイル', unchanged: '変更前と同じ' };
+  const afterSource = {
+    proposed: L('ツールで編集したスキーマ', 'Schema edited in this tool'),
+    live: L('ジョブの現行スキーマ（ポータルでの編集など）', 'Current schema of the job (for example, edited in the portal)'),
+    file: L('指定したファイル', 'Specified file'),
+    unchanged: L('変更前と同じ', 'Same as before'),
+  };
 
   function header() {
+    const src = D.AfterSchema && afterSource[D.AfterSchema.Source];
     return `<header class="rp-head">
-      ${V.icon('git-compare')}<div><h1>Cloud Sync のルール変更の差分レポート</h1>
+      ${V.icon('git-compare')}<div><h1>${L('Cloud Sync のルール変更の差分レポート', 'Diff report for Cloud Sync rule changes')}</h1>
       <dl class="rp-meta">
-        <dt>作成</dt><dd>${esc(V.fmtTime(D.GeneratedAt))}</dd>
-        ${D.Configuration ? `<dt>構成</dt><dd>${esc(D.Configuration)}</dd>` : ''}
-        <dt>変更前のルール</dt><dd>${esc(leaf(D.BeforeSchema && D.BeforeSchema.Path))}</dd>
-        <dt>変更後のルール</dt><dd>${esc(leaf(D.AfterSchema && D.AfterSchema.Path))}${D.AfterSchema && afterSource[D.AfterSchema.Source] ? `（${esc(afterSource[D.AfterSchema.Source])}）` : ''}</dd>
+        <dt>${L('作成', 'Created')}</dt><dd>${esc(V.fmtTime(D.GeneratedAt))}</dd>
+        ${D.Configuration ? `<dt>${L('構成', 'Configuration')}</dt><dd>${esc(D.Configuration)}</dd>` : ''}
+        <dt>${L('変更前のルール', 'Before (current rules)')}</dt><dd>${esc(leaf(D.BeforeSchema && D.BeforeSchema.Path))}</dd>
+        <dt>${L('変更後のルール', 'After (proposed rules)')}</dt><dd>${esc(leaf(D.AfterSchema && D.AfterSchema.Path))}${src ? L(`（${esc(src)}）`, ` (${esc(src)})`) : ''}</dd>
         <dt>AD</dt><dd>${esc(String(D.AdSource || '').replace(/[A-Za-z]:\\(?:[^\\（]*\\)*/g, ''))}</dd>
-        <dt>Entra</dt><dd>${D.EntraCompared ? '現在の値と比べた' : '比べていない'}</dd>
-        <dt>評価した属性</dt><dd>${D.AllMappings ? 'すべてのマッピング' : `変わったマッピング（${esc(targets.join('、') || 'なし')}）`}</dd>
+        <dt>Entra</dt><dd>${D.EntraCompared ? L('現在の値と比べた', 'Compared with current values') : L('比べていない', 'Not compared')}</dd>
+        <dt>${L('評価した属性', 'Evaluated attributes')}</dt><dd>${D.AllMappings ? L('すべてのマッピング', 'All mappings') : L(`変わったマッピング（${esc(targets.join('、') || 'なし')}）`, `Changed mappings (${esc(targets.join(', ') || 'none')})`)}</dd>
       </dl></div>
     </header>`;
   }
@@ -87,47 +95,48 @@ body.embedded .rp-head { display: none; }
         <div class="num${counts[c] ? '' : ' zero'}">${counts[c] ?? 0}</div><div class="lbl">${V.icon(V.CATS[c].icon)}${esc(V.CATS[c].label)}</div></${tag}>`;
     });
     if (D.EntraCompared) {
-      t.push(`<button class="tile t-entra${st.entra ? ' active' : ''}" data-entra="1"><div class="num${entraCount ? '' : ' zero'}">${entraCount}</div><div class="lbl">${V.icon('cloud')}Entra の値が変わるユーザー</div></button>`);
+      t.push(`<button class="tile t-entra${st.entra ? ' active' : ''}" data-entra="1"><div class="num${entraCount ? '' : ' zero'}">${entraCount}</div><div class="lbl">${V.icon('cloud')}${L('Entra の値が変わるユーザー', 'Users with Entra changes')}</div></button>`);
     }
-    const stats = `AD のユーザー ${S.Users ?? '?'} 人。parseExpression は API ${S.Api ?? 0} 回（${S.ApiSec ?? 0} 秒）、キャッシュ ${S.CacheHits ?? 0} 回、ローカル ${S.Local ?? 0} 回。全体 ${S.ElapsedSec ?? '?'} 秒`;
-    return `<section class="card"><div class="card-head"><h2>分類</h2><span class="muted" style="font-size:12.5px">数字を押すと、下の一覧をその分類に絞ります</span></div>
+    const stats = L(`AD のユーザー ${S.Users ?? '?'} 人。式の評価は、API で ${S.Api ?? 0} 回（${S.ApiSec ?? 0} 秒）、保存した結果を使って ${S.CacheHits ?? 0} 回、API を使わずに ${S.Local ?? 0} 回。全体 ${S.ElapsedSec ?? '?'} 秒`,
+      `${S.Users ?? '?'} AD users. Expressions evaluated: ${S.Api ?? 0} by API (${S.ApiSec ?? 0} s), ${S.CacheHits ?? 0} from saved results, ${S.Local ?? 0} without the API. Total ${S.ElapsedSec ?? '?'} s`);
+    return `<section class="card"><div class="card-head"><h2>${L('分類', 'Categories')}</h2><span class="muted" style="font-size:12.5px">${L('数字を押すと、下の一覧をその分類に絞ります', 'Select a number to filter the list below to that category')}</span></div>
       <div class="card-body"><div class="tiles">${t.join('')}</div><div class="stats">${esc(stats)}</div></div></section>`;
   }
 
   function changeSection() {
-    return `<section class="card"><div class="card-head"><h2>ルールの変更</h2><span class="badge b-plain">${changes.length} 件</span></div>
-      <div class="card-body">${changes.length ? `<div class="change-list">${changes.map(V.changeHtml).join('')}</div>` : '<div class="empty">マッピングとスコープの設定は変わっていません</div>'}</div></section>`;
+    return `<section class="card"><div class="card-head"><h2>${L('ルールの変更', 'Rule changes')}</h2><span class="badge b-plain">${L(`${changes.length} 件`, `${changes.length}`)}</span></div>
+      <div class="card-body">${changes.length ? `<div class="change-list">${changes.map(V.changeHtml).join('')}</div>` : `<div class="empty">${L('マッピングとスコープの設定は変わっていません', 'The mappings and scope settings have not changed')}</div>`}</div></section>`;
   }
 
   function attrSection() {
     if (!attrSummary.length) return '';
     const rows = attrSummary.map((a) => `<tr class="clickable${st.attr === a.Target ? ' open' : ''}" data-attr="${esc(a.Target)}">
       <td><b>${esc(a.Target)}</b></td>${[a.Changed, a.New, a.EntraChange].map((n) => `<td class="num${n ? '' : ' zero'}">${n}</td>`).join('')}<td class="num${a.Errors ? '' : ' zero'}">${a.Errors ? `<span class="err">${a.Errors}</span>` : 0}</td></tr>`).join('');
-    return `<section class="card"><div class="card-head"><h2>属性ごとの件数</h2><span class="muted" style="font-size:12.5px">行を押すと、その属性が変わるユーザーに絞ります</span></div>
-      <table class="grid attr-sum"><thead><tr><th>属性</th><th class="num">値が変わる</th><th class="num">新規作成で入る</th><th class="num">Entra の値が変わる</th><th class="num">評価エラー</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+    return `<section class="card"><div class="card-head"><h2>${L('属性ごとの件数', 'Counts by attribute')}</h2><span class="muted" style="font-size:12.5px">${L('行を押すと、その属性が変わるユーザーに絞ります', 'Select a row to show only users whose value for that attribute changes')}</span></div>
+      <table class="grid attr-sum"><thead><tr><th>${L('属性', 'Attribute')}</th><th class="num">${L('値が変わる', 'Value changes')}</th><th class="num">${L('新規作成で入る', 'Set on create')}</th><th class="num">${L('Entra の値が変わる', 'Value in Entra changes')}</th><th class="num">${L('評価エラー', 'Evaluation errors')}</th></tr></thead><tbody>${rows}</tbody></table></section>`;
   }
 
   function warnSection() {
     if (!warnings.length) return '';
-    return `<section class="card"><div class="card-head"><h2>注意</h2></div><div class="card-body"><ul class="warnings">${warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div></section>`;
+    return `<section class="card"><div class="card-head"><h2>${L('注意', 'Warnings')}</h2></div><div class="card-body"><ul class="warnings">${warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div></section>`;
   }
 
   function userSection() {
     const present = V.CAT_ORDER.filter((c) => users.some((u) => u.Category === c));
     const chips = present.map((c) => `<button class="chip${st.cats.has(c) ? ' on' : ''}" data-chip="${c}">${esc(V.CATS[c].label)} <span class="n">${users.filter((u) => u.Category === c).length}</span></button>`).join('');
-    const attrOpts = ['<option value="">すべての属性</option>'].concat(targets.map((t) => `<option value="${esc(t)}"${st.attr === t ? ' selected' : ''}>${esc(t)}</option>`)).join('');
+    const attrOpts = [`<option value="">${L('すべての属性', 'All attributes')}</option>`].concat(targets.map((t) => `<option value="${esc(t)}"${st.attr === t ? ' selected' : ''}>${esc(t)}</option>`)).join('');
     return `<section class="card" id="users"><div class="card-head" style="flex-wrap:wrap">
-        <h2>ユーザー</h2>
+        <h2>${L('ユーザー', 'Users')}</h2>
         <div class="toolbar" style="flex:1">
-          <input type="search" id="q" placeholder="名前、UPN、DN で検索" value="${esc(st.q)}" style="width:240px">
+          <input type="search" id="q" placeholder="${esc(L('名前、UPN、DN で検索', 'Search by name, UPN, or DN'))}" value="${esc(st.q)}" style="width:240px">
           ${chips}
-          <select id="attr" title="属性で絞る">${attrOpts}</select>
-          ${D.EntraCompared ? `<label class="check"><input type="checkbox" id="entra"${st.entra ? ' checked' : ''}>Entra の値が変わる</label>` : ''}
-          <label class="check"><input type="checkbox" id="errors"${st.errors ? ' checked' : ''}>評価エラーあり</label>
-          <label class="check"><input type="checkbox" id="all"${st.all ? ' checked' : ''}>変わらない属性も表示</label>
+          <select id="attr" title="${esc(L('属性で絞る', 'Filter by attribute'))}">${attrOpts}</select>
+          ${D.EntraCompared ? `<label class="check"><input type="checkbox" id="entra"${st.entra ? ' checked' : ''}>${L('Entra の値が変わる', 'Value in Entra changes')}</label>` : ''}
+          <label class="check"><input type="checkbox" id="errors"${st.errors ? ' checked' : ''}>${L('評価エラーあり', 'Has evaluation errors')}</label>
+          <label class="check"><input type="checkbox" id="all"${st.all ? ' checked' : ''}>${L('変わらない属性も表示', 'Show unchanged attributes too')}</label>
           <span class="count" id="count"></span>
         </div></div>
-      <table class="grid users"><thead><tr><th style="width:150px">分類</th><th>ユーザー</th><th>UPN</th><th>値が変わる属性</th><th>Entra の値が変わる属性</th><th>紐付け</th></tr></thead>
+      <table class="grid users"><thead><tr><th style="width:150px">${L('分類', 'Category')}</th><th>${L('ユーザー', 'User')}</th><th>UPN</th><th>${L('値が変わる属性', 'Attributes that change')}</th><th>${L('Entra の値が変わる属性', 'Attributes that change in Entra')}</th><th>${L('紐付け', 'Matching')}</th></tr></thead>
       <tbody id="ubody"></tbody></table></section>`;
   }
 
@@ -153,9 +162,9 @@ body.embedded .rp-head { display: none; }
 
   function renderUsers() {
     const list = users.filter(matches);
-    document.getElementById('count').textContent = `${list.length} / ${users.length} 人`;
+    document.getElementById('count').textContent = L(`${list.length} / ${users.length} 人`, `${list.length} / ${users.length} users`);
     const body = document.getElementById('ubody');
-    if (!list.length) { body.innerHTML = `<tr><td colspan="6"><div class="empty">${users.length ? '条件に合うユーザーはいません' : '一覧に出すユーザーはいません（スコープ外のままのユーザーは件数だけ数えています）'}</div></td></tr>`; return; }
+    if (!list.length) { body.innerHTML = `<tr><td colspan="6"><div class="empty">${users.length ? L('条件に合うユーザーはいません', 'No users match the filters') : L('一覧に出すユーザーはいません（スコープ外のままのユーザーは件数だけ数えています）', 'No users to list (users that stay out of scope are only counted)')}</div></td></tr>`; return; }
     body.innerHTML = list.map((u) => {
       const key = u.DistinguishedName;
       const open = st.open.has(key);
@@ -163,8 +172,8 @@ body.embedded .rp-head { display: none; }
           <td>${V.catBadge(u.Category)}</td>
           <td><b>${esc(u.SamAccountName || '')}</b>${u.DisplayName ? `<div class="sub">${esc(u.DisplayName)}</div>` : ''}</td>
           <td>${esc(u.UserPrincipalName || '')}</td>
-          <td>${tags(u.ChangedAttributes, 'c-update')}${u.ErrorCount ? `<div class="err">評価エラー ${u.ErrorCount} 件</div>` : ''}</td>
-          <td>${D.EntraCompared ? tags(u.EntraChanges, 'b-warn') : '<span class="faint">比べていない</span>'}</td>
+          <td>${tags(u.ChangedAttributes, 'c-update')}${u.ErrorCount ? `<div class="err">${L(`評価エラー ${u.ErrorCount} 件`, `${u.ErrorCount} evaluation ${u.ErrorCount === 1 ? 'error' : 'errors'}`)}</div>` : ''}</td>
+          <td>${D.EntraCompared ? tags(u.EntraChanges, 'b-warn') : `<span class="faint">${L('比べていない', 'Not compared')}</span>`}</td>
           <td class="note">${esc(V.JOIN[u.Join] || u.Join || '')}</td>
         </tr>${open ? `<tr><td colspan="6" class="detail">${V.userDetailHtml(u, { onlyChanges: !st.all })}</td></tr>` : ''}`;
     }).join('');
@@ -172,7 +181,7 @@ body.embedded .rp-head { display: none; }
 
   function render() {
     app.innerHTML = header() + tiles() + changeSection() + warnSection() + attrSection() + userSection() +
-      `<p class="footer">このレポートには AD と Entra のユーザーの属性値が入っています。共有するときは注意してください。CloudSyncStaging で作成。</p>`;
+      `<p class="footer">${L('このレポートには AD と Entra のユーザーの属性値が入っています。共有するときは注意してください。CloudSyncStaging で作成。', 'This report contains attribute values of users in AD and Entra. Take care when you share it. Created with CloudSyncStaging.')}</p>`;
     renderUsers();
   }
 

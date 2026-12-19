@@ -1,6 +1,7 @@
 # スクリーンショット
 
-検証テナントで `demo/Capture-Screenshots.mjs` を使って撮った Web UI の画面です（2026-12-18、1280×800 の 2 倍の解像度）。
+検証テナントで `demo/Capture-Screenshots.mjs` を使って撮った Web UI の画面です（2026-12-19、1280×800 の 2 倍の解像度）。
+このフォルダーは日本語の表示、`en` フォルダーは英語の表示（環境変数 `CSS_SHOT_LANG=en` で撮った。ファイル名は同じ）です。
 サンプルのユーザーは cs-user01、変更は Department の式を `Trim([department])` から `Join(" ", Trim([department]), "(staged)")` にしたもの。
 
 | ファイル | 画面 |
@@ -20,3 +21,5 @@
 
 画面には、検証テナントの構成名（ドメイン名）と、ダイアログには同期ジョブの ID（テナント ID を含む）が出ています。
 記事などに載せるときは、必要に応じて隠してください。
+
+Screenshots of the Web UI taken with `demo/Capture-Screenshots.mjs` in a test tenant. This folder has the Japanese UI, and the `en` folder has the English UI (taken with the environment variable `CSS_SHOT_LANG=en`; the file names are the same).

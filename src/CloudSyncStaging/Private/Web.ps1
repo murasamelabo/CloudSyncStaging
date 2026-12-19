@@ -19,12 +19,16 @@ function New-CssWebShared {
     <# Web UI の共有の状態を作る。$script:CssConnection と、作業フォルダーのキャッシュを使う #>
     param(
         [Parameter(Mandatory)][string]$WorkspacePath, [string]$AdSnapshotPath, [string]$Server,
-        [System.Management.Automation.PSCredential]$Credential, [int]$Port
+        [System.Management.Automation.PSCredential]$Credential, [int]$Port, [int]$ThrottleLimit = $script:CssDefaultThrottleLimit
     )
     Initialize-CssParseCache (Join-Path $WorkspacePath 'cache/parse-cache.json')
     $bytes = [byte[]]::new(32)
     [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+    # 画面の既定の言語（起動したときの言語）。要求ごとの言語は X-Css-Lang ヘッダーで来る（Invoke-CssWebApi）
+    $lang = Resolve-CssLanguage "$script:CssLanguage"
+    if (-not $lang) { $lang = Get-CssDefaultLanguage }
     [hashtable]::Synchronized(@{
+            Language       = $lang
             Connection     = $script:CssConnection
             ParseCache     = $script:CssParseCache
             ParseCachePath = $script:CssParseCachePath
@@ -33,6 +37,7 @@ function New-CssWebShared {
             Server         = $Server
             Credential     = $Credential
             Port           = $Port
+            ThrottleLimit  = $ThrottleLimit
             Token          = [Convert]::ToHexString($bytes)
             ModulePath     = Join-Path (Split-Path $script:CssWebRoot -Parent) 'CloudSyncStaging.psd1'
             WebRoot        = $script:CssWebRoot
@@ -44,6 +49,14 @@ function New-CssWebShared {
             LiveModel      = $null
             StartedAt      = (Get-Date).ToString('o')
         })
+}
+
+function Get-CssWebAppHtml {
+    <# 画面（app.html）。起動ごとのトークンと、既定の言語（ja か en）を入れる #>
+    param([Parameter(Mandatory)][hashtable]$Shared)
+    $lang = Resolve-CssLanguage "$($Shared.Language)"
+    if (-not $lang) { $lang = 'ja' }
+    [System.IO.File]::ReadAllText((Join-Path $Shared.WebRoot 'app.html')).Replace('__CSS_TOKEN__', $Shared.Token).Replace('__CSS_LANG__', $lang)
 }
 
 function Get-CssWebArg {
@@ -84,20 +97,33 @@ function Get-CssWebModels {
             State    = $state
         }
     }
-    # ジョブの現行スキーマは 20 秒キャッシュする（式エディターは入力のたびに評価するため）
+    $c = Get-CssWebLiveSchema $Shared
+    [pscustomobject]@{ Before = $c.Model; After = $c.Model; Editable = $false; State = $state }
+}
+
+function Get-CssWebLiveSchema {
+    <# ジョブの現行スキーマ（JSON とモデル）。20 秒キャッシュする（式エディターは入力のたびに評価するため） #>
+    param([Parameter(Mandatory)][hashtable]$Shared)
     $c = $Shared.LiveModel
     if (-not $c -or ((Get-Date) - $c.At).TotalSeconds -gt 20) {
-        $c = [pscustomobject]@{ At = Get-Date; Model = ConvertTo-CssSchemaModel -Json (Get-CssJobSchemaJson) -Label 'live' }
+        $json = Get-CssJobSchemaJson
+        $c = [pscustomobject]@{ At = Get-Date; Json = $json; Model = ConvertTo-CssSchemaModel -Json $json -Label 'live'; Language = $script:CssLanguage }
         $Shared.LiveModel = $c
     }
-    [pscustomobject]@{ Before = $c.Model; After = $c.Model; Editable = $false; State = $state }
+    elseif ($c.Language -ne $script:CssLanguage) {
+        # モデルの警告の文言は作ったときの言語なので、画面の言語が変わったら作り直す（スキーマは取り直さない）
+        $c = [pscustomobject]@{ At = $c.At; Json = $c.Json; Model = ConvertTo-CssSchemaModel -Json $c.Json -Label 'live'; Language = $script:CssLanguage }
+        $Shared.LiveModel = $c
+    }
+    $c
 }
 
 function Get-CssWebSchemaModel {
     <# ファイルのスキーマのモデル。ファイルの更新時刻が同じなら読み直さない #>
     param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][string]$Path, [string]$Label)
     $full = (Resolve-Path -LiteralPath $Path).ProviderPath
-    $key = "$full|$((Get-Item -LiteralPath $full).LastWriteTimeUtc.Ticks)"
+    # 言語もキーに入れる（モデルの警告の文言は作ったときの言語）
+    $key = "$full|$((Get-Item -LiteralPath $full).LastWriteTimeUtc.Ticks)|$script:CssLanguage"
     $hit = $Shared.ModelCache[$key]
     if ($hit) { return $hit }
     $m = Read-CssSchemaModel -Path $full -Label $Label
@@ -149,8 +175,8 @@ function Find-CssWebAdObject {
     $hit = @($Objects | Where-Object {
             $_.DistinguishedName -ieq $Identity -or (@(Get-CssAdValue $_ 'sAMAccountName') -icontains $Identity) -or (@(Get-CssAdValue $_ 'userPrincipalName') -icontains $Identity)
         })
-    if ($hit.Count -eq 0) { throw "AD にユーザー $Identity が見つかりません" }
-    if ($hit.Count -gt 1) { throw "AD にユーザー $Identity が $($hit.Count) 件あります" }
+    if ($hit.Count -eq 0) { throw (Get-CssText "AD にユーザー $Identity が見つかりません" "User $Identity wasn't found in AD") }
+    if ($hit.Count -gt 1) { throw (Get-CssText "AD にユーザー $Identity が $($hit.Count) 件あります" "Found $($hit.Count) users matching $Identity in AD") }
     $hit[0]
 }
 
@@ -209,7 +235,7 @@ function Get-CssWebStatus {
         } else { $null }
         running       = $running
         workspace     = $ws
-        adSource      = if ($Shared.AdSnapshotPath) { "スナップショット（$(Split-Path $Shared.AdSnapshotPath -Leaf)）" } else { "LDAP$(if ($Shared.Server) { "（$($Shared.Server)）" })" }
+        adSource      = if ($Shared.AdSnapshotPath) { Get-CssText "スナップショット（$(Split-Path $Shared.AdSnapshotPath -Leaf)）" "Snapshot ($(Split-Path $Shared.AdSnapshotPath -Leaf))" } else { Get-CssText "LDAP$(if ($Shared.Server) { "（$($Shared.Server)）" })" "LDAP$(if ($Shared.Server) { " ($($Shared.Server))" })" }
     }
 }
 #endregion
@@ -235,9 +261,18 @@ function Get-CssWebMapping {
             attributes       = @($cur.Attributes)
         }
     }
+    # ステージング中に、ジョブのスキーマが変わったか（ポータルでの編集など）
+    $portal = $null
+    if ($m.Editable) {
+        $ls = Get-CssLiveSchemaStatus -State $m.State -LiveJson (Get-CssWebLiveSchema $Shared).Json
+        if ($ls -and -not $ls.Incorporated) {
+            $portal = [ordered]@{ proposedEdited = $ls.ProposedEdited; changes = @($ls.Changes); warnings = @($ls.Warnings) }
+        }
+    }
     [ordered]@{
         editable = $m.Editable
         source   = if ($m.Editable) { 'proposed' } else { 'live' }
+        portal   = $portal
         rows     = @($rows)
         changes  = @(Compare-CssSchemaModel -Before $m.Before -After $m.After)
         warnings = @($m.After.Warnings)
@@ -277,7 +312,7 @@ function Invoke-CssWebEvaluate {
         スコープの外のユーザーでも式は評価する（スコープの判定は別に返す）
     #>
     param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][string]$Target, [AllowEmptyString()][string]$Expression, [Parameter(Mandatory)][string]$Identity)
-    if (-not $Expression.Trim()) { throw '式が空です' }
+    if (-not $Expression.Trim()) { throw (Get-CssText '式が空です' 'The expression is empty') }
     $m = Get-CssWebModels $Shared
     $template = if ($m.After.Effective.Contains($Target)) { $m.After.Effective[$Target] } elseif ($m.Before.Effective.Contains($Target)) { $m.Before.Effective[$Target] } else { $null }
     $draft = New-CssDraftMapping -Target $Target -Expression $Expression -Template $template
@@ -313,7 +348,7 @@ function Invoke-CssWebEvaluate {
 function Save-CssWebMapping {
     param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][string]$Target, [string]$Expression, [switch]$Revert)
     $m = Get-CssWebModels $Shared
-    if (-not $m.Editable) { throw 'ステージング中ではないので保存できません。先に「ステージング開始」を押してください' }
+    if (-not $m.Editable) { throw (Get-CssText 'ステージング中ではないので保存できません。先に「ステージング開始」を押してください' "Staging isn't in progress, so you can't save. Select ""Start staging"" first") }
     $p = @{ WorkspacePath = $Shared.WorkspacePath; TargetAttribute = $Target; Confirm = $false }
     if ($Revert) {
         if (-not $m.Before.Effective.Contains($Target)) { $p.Remove = $true }
@@ -331,7 +366,7 @@ function Save-CssWebMapping {
         }
     }
     else {
-        if (-not $Expression -or -not $Expression.Trim()) { throw '式が空です' }
+        if (-not $Expression -or -not $Expression.Trim()) { throw (Get-CssText '式が空です' 'The expression is empty') }
         $p.Expression = $Expression.Trim()
     }
     $r = Set-CssUserMapping @p
@@ -365,8 +400,12 @@ function Start-CssWebJob {
     [System.Threading.Monitor]::Enter($lock)
     try {
         $old = $Shared.Job
-        if ($old -and $old.State -eq 'running') { throw "$(if ($old.Kind -eq 'diff') { '全体実行' } else { '単体テスト' })の途中です。終わってから実行してください" }
-        if ($Kind -eq 'user' -and -not $Identity) { throw 'ユーザーを選んでください' }
+        if ($old -and $old.State -eq 'running') {
+            $kindJa = if ($old.Kind -eq 'diff') { '全体実行' } else { '単体テスト' }
+            $kindEn = if ($old.Kind -eq 'diff') { 'full run' } else { 'single-user test' }
+            throw (Get-CssText "$($kindJa)の途中です。終わってから実行してください" "A $kindEn is in progress. Wait until it finishes, then try again")
+        }
+        if ($Kind -eq 'user' -and -not $Identity) { throw (Get-CssText 'ユーザーを選んでください' 'Select a user') }
         if ($old -and $old.PowerShell) { try { $old.PowerShell.Dispose() } catch { } }
         $job = [hashtable]::Synchronized(@{
                 Id          = [guid]::NewGuid().ToString('N').Substring(0, 12)
@@ -375,9 +414,10 @@ function Start-CssWebJob {
                 Identity    = $Identity
                 AllMappings = [bool]$AllMappings
                 Targets     = @($Targets | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^[A-Za-z0-9_.-]+$' })
+                Language    = $script:CssLanguage   # 始めた要求の言語。専用のランスペースでも、この言語で文言を作る
                 StartedAt   = (Get-Date).ToString('o')
                 EndedAt     = $null
-                Progress    = [hashtable]::Synchronized(@{ Phase = '準備しています' })
+                Progress    = [hashtable]::Synchronized(@{ Phase = (Get-CssText '準備しています' 'Preparing') })
                 Result      = $null
                 Error       = $null
                 Log         = $null
@@ -389,7 +429,12 @@ function Start-CssWebJob {
                 $ErrorActionPreference = 'Stop'
                 try {
                     Import-Module $ModulePath
-                    & (Get-Module CloudSyncStaging) { param($s, $j) Invoke-CssWebJobBody -Shared $s -Job $j } $Shared $Job
+                    & (Get-Module CloudSyncStaging) {
+                        param($s, $j)
+                        # このランスペースのモジュールは既定の言語で読み込まれるので、始めた要求の言語にする（ja か en だけ）
+                        if ($j.Language -in 'ja', 'en') { $script:CssLanguage = $j.Language }
+                        Invoke-CssWebJobBody -Shared $s -Job $j
+                    } $Shared $Job
                 }
                 catch {
                     $Job.Error = $_.Exception.Message
@@ -427,7 +472,7 @@ function Invoke-CssWebJobBody {
     param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][hashtable]$Job)
     Enter-CssWebContext $Shared
     $script:CssProgress = $Job.Progress
-    $common = @{ WorkspacePath = $Shared.WorkspacePath }
+    $common = @{ WorkspacePath = $Shared.WorkspacePath; ThrottleLimit = $(if ($Shared.ThrottleLimit) { $Shared.ThrottleLimit } else { $script:CssDefaultThrottleLimit }) }
     $pair = Get-CssWebSchemaPair $Shared
     if ($pair) { $common.BeforeSchemaPath = $pair.Before; $common.AfterSchemaPath = $pair.After }
     if (@($Job.Targets).Count) { $common.Target = @($Job.Targets) }
@@ -439,16 +484,17 @@ function Invoke-CssWebJobBody {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     try {
         if ($Job.Kind -eq 'user') {
-            Update-CssProgress @{ Phase = "$($Job.Identity) を評価しています" }
+            Update-CssProgress @{ Phase = (Get-CssText "$($Job.Identity) を評価しています" "Evaluating $($Job.Identity)") }
             $c = Invoke-CssWebCapture { Test-CssUser @common -Identity $Job.Identity -AllMappings:$Job.AllMappings -Raw }
             $u = $c.Output | Select-Object -Last 1
             $Job.Result = [ordered]@{
-                user  = $u
-                stats = [ordered]@{ api = $script:CssParseStats.Api; cache = $script:CssParseStats.Cache; local = $script:CssParseStats.Local; apiSec = [math]::Round($script:CssParseStats.ApiMs / 1000, 1); sec = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
+                user     = $u
+                warnings = @($c.Log | Where-Object Level -eq 'warn' | ForEach-Object Text)
+                stats    = [ordered]@{ api = $script:CssParseStats.Api; cache = $script:CssParseStats.Cache; local = $script:CssParseStats.Local; apiSec = [math]::Round($script:CssParseStats.ApiMs / 1000, 1); sec = [math]::Round($sw.Elapsed.TotalSeconds, 1); parallel = $common.ThrottleLimit }
             }
         }
         else {
-            Update-CssProgress @{ Phase = 'スキーマを読んでいます' }
+            Update-CssProgress @{ Phase = (Get-CssText 'スキーマを読んでいます' 'Reading the schema') }
             $c = Invoke-CssWebCapture { Invoke-CssDiff @common -AllMappings:$Job.AllMappings }
             $r = $c.Output | Select-Object -Last 1
             $Job.Result = [ordered]@{
@@ -497,6 +543,60 @@ function Get-CssWebJob {
 }
 #endregion
 
+#region 変更後のスキーマの読み込みと書き出し（作業フォルダーのファイルだけ。Graph には書き込まない）
+function Invoke-CssWebSchemaImport {
+    <#
+        スキーマの JSON（画面で選んだファイル）か、ジョブの現行スキーマ（ポータルで編集したもの）を、変更後のスキーマとして読み込む。
+        Apply がなければ、確かめて変更点を返すだけ（確認ダイアログに出す）
+    #>
+    param([Parameter(Mandatory)][hashtable]$Shared, [string]$Source, [string]$Json, [string]$FileName, [switch]$Apply)
+    $state = Get-CssStagingStateFile $Shared.WorkspacePath
+    if (-not $state -or $state.Status -ne 'Staging' -or $state.JobId -ne $Shared.Connection.JobId) { throw (Get-CssText 'ステージング中ではないので読み込めません。先に「ステージング開始」を押してください' "Staging isn't in progress, so you can't import. Select ""Start staging"" first") }
+    $live = $null
+    switch ($Source) {
+        'file' { if (-not $Json) { throw (Get-CssText 'スキーマの JSON が空です' 'The schema JSON is empty') } }
+        'job' {
+            if ($Apply) { $live = Save-CssSchemaFile -WorkspacePath $Shared.WorkspacePath -Label 'live-import'; $Json = [System.IO.File]::ReadAllText($live) }
+            else { $Json = Get-CssJobSchemaJson }
+        }
+        default { throw (Get-CssText "読み込む元が違います: $Source" "Unknown import source: $Source") }
+    }
+    $plan = Test-CssProposedSchemaImport -State $state -Json $Json
+    $res = [ordered]@{
+        source         = $Source
+        fileName       = $FileName
+        changes        = @($plan.Changes)
+        warnings       = @($plan.Warnings)
+        same           = $plan.Same
+        sameAsProposed = $plan.SameAsProposed
+        applied        = $false
+        backup         = $null
+    }
+    if ($Apply) {
+        $src = if ($Source -eq 'job') { 'job' } else { "file: $FileName" }
+        $r = Save-CssProposedSchemaImport -State $state -Json $plan.Json -WorkspacePath $Shared.WorkspacePath -Source $src -LiveSnapshotPath $live
+        $res.applied = $true
+        $res.backup = $r.Backup
+        $Shared.LiveModel = $null
+    }
+    $res
+}
+
+function Get-CssWebSchemaExport {
+    <# 変更後のスキーマ（schema-proposed.json）か、ステージング開始時のスキーマを、ダウンロード用に返す #>
+    param([Parameter(Mandatory)][hashtable]$Shared, [string]$Which)
+    $state = Get-CssStagingStateFile $Shared.WorkspacePath
+    if (-not $state -or $state.JobId -ne $Shared.Connection.JobId) { throw (Get-CssText 'ステージングの状態ファイルがありません。先に「ステージング開始」を押してください' "There's no staging state file. Select ""Start staging"" first") }
+    $path = switch ($Which) {
+        'proposed' { $state.ProposedSchemaPath }
+        'baseline' { $state.BaselineSchemaPath }
+        default { throw (Get-CssText "書き出すスキーマが違います: $Which" "Unknown schema to export: $Which") }
+    }
+    if (-not (Test-Path -LiteralPath $path)) { throw (Get-CssText "ファイルがありません: $path" "File not found: $path") }
+    [ordered]@{ fileName = ('schema-{0}-{1:yyyyMMdd-HHmmss}.json' -f $Which, (Get-Date)); json = [System.IO.File]::ReadAllText($path) }
+}
+#endregion
+
 #region 同期の制御（書き込み）
 function Get-CssWebPlan {
     <# 確認ダイアログに出す内容（何をするか）。Graph には書き込まない #>
@@ -508,73 +608,84 @@ function Get-CssWebPlan {
     $warnings = [System.Collections.Generic.List[string]]::new()
     $changes = @()
     $resume = $false
+    $graphWrite = $false   # 再開の方法とは別に、Graph に書き込むか
     $title = ''
     $confirm = ''
     switch ($Action) {
         'start' {
-            if ($state -and $state.Status -eq 'Staging') { throw "ステージング中です（$($state.StartedAt) から）。反映か取り消しで終えてから始めてください" }
-            $title = 'ステージングを開始します'
-            $confirm = '開始する'
-            $lines.Add('ジョブの現行スキーマを作業フォルダーに退避します。取り消すときは、このスキーマに戻します。')
-            if ($job.Code -eq 'Paused') { $lines.Add('同期ジョブはすでに一時停止しています（停止の操作はしません）。') }
-            else { $lines.Add('同期ジョブを一時停止（pause）します。止めているあいだ、AD の変更は Entra に流れません。') }
+            if ($state -and $state.Status -eq 'Staging') { throw (Get-CssText "ステージング中です（$($state.StartedAt) から）。反映か取り消しで終えてから始めてください" "Staging is already in progress (since $($state.StartedAt)). Finish it by publishing or undoing before you start again") }
+            $title = Get-CssText 'ステージングを開始します' 'Start staging'
+            $confirm = Get-CssText '開始する' 'Start'
+            $lines.Add((Get-CssText '同期ジョブの今のルール（スキーマ）を作業フォルダーに退避します。取り消すときは、このルールに戻します。' "Backs up the sync job's current rules (schema) to the workspace folder. Undo restores these rules."))
+            if ($job.Code -eq 'Paused') { $lines.Add((Get-CssText '同期ジョブはすでに一時停止しています。止める操作はしません。' "The sync job is already paused, so it won't be paused again.")) }
+            else {
+                $lines.Add((Get-CssText '同期ジョブを一時停止（pause）します。止めているあいだ、AD の変更は Entra に流れず、Entra の値は今のまま変わりません。' "Pauses the sync job (pause). While it's paused, AD changes don't flow to Entra, and values in Entra stay as they are."))
+                $graphWrite = $true
+            }
+            $lines.Add((Get-CssText 'ルールを変えて確かめた後に、「反映して再開」か「取り消して再開」で終えます。' 'After you change the rules and check the results, finish with "Publish and resume" or "Undo and resume".'))
         }
         'publish' {
             Assert-CssStateForJob $state
-            if ($state.Status -ne 'Staging') { throw "ステージング中ではありません（状態: $($state.Status)）" }
+            if ($state.Status -ne 'Staging') { throw (Get-CssText "ステージング中ではありません（状態: $($state.Status)）" "Staging isn't in progress (status: $($state.Status))") }
             $plan = Resolve-CssPublishPlan -State $state
-            $title = '変更後のルールを反映します'
-            $confirm = '反映する'
+            $title = Get-CssText '変更後のルールを反映します' 'Publish the proposed rules'
+            $confirm = Get-CssText '反映する' 'Publish'
             if ($plan.PutJson) {
-                $lines.Add('変更後のスキーマを同期ジョブに書き込みます（PUT）。')
-                $lines.Add('書き込む前に、ジョブの現行スキーマを作業フォルダーに退避します。書き込んだ後は読み直して、送った式のまま保存されたかを確かめます。違っていたら再開しません。')
+                $lines.Add((Get-CssText '同期ジョブのルールを、変更後のルールに書き換えます（スキーマの PUT）。' "Replaces the sync job's rules with the proposed rules (schema update, PUT)."))
+                $lines.Add((Get-CssText '書き込む前に、同期ジョブの今のルールを作業フォルダーに退避します。書き込んだ後は読み直して、送った式のまま保存されたかを確かめます。違っていたら再開しません。' "Before writing, backs up the sync job's current rules to the workspace folder. After writing, reads them back to verify that the expressions were saved exactly as sent. If they differ, the job isn't resumed."))
+                $graphWrite = $true
             }
             foreach ($n in $plan.Notes) { $lines.Add($n) }
-            $lines.Add('再開すると、最初の実行で、変わったルールがスコープ内の全員に適用されます。')
+            $lines.Add((Get-CssText '再開すると、次の実行で、スコープ内の全員を変更後のルールで処理し、Entra の値が、変更後のルールで評価した値に変わります。' 'After the job resumes, the next run processes everyone in scope with the proposed rules, and values in Entra change to the values that the proposed rules produce.'))
             foreach ($w in $plan.Warnings) { $warnings.Add($w) }
             $changes = @($plan.Changes)
             $resume = $true
         }
         'undo' {
             Assert-CssStateForJob $state
-            if ($state.Status -notin 'Staging', 'Published') { throw "取り消せる状態ではありません（状態: $($state.Status)）" }
+            if ($state.Status -notin 'Staging', 'Published') { throw (Get-CssText "取り消せる状態ではありません（状態: $($state.Status)）" "Can't undo in the current status (status: $($state.Status))") }
             $baseJson = [System.IO.File]::ReadAllText($state.BaselineSchemaPath)
             $live = Get-CssJobSchemaJson
-            $title = 'ステージングを取り消します'
-            $confirm = '取り消す'
-            if (Test-CssSchemaSame $baseJson $live) { $lines.Add('ジョブのスキーマはステージング開始時のままなので、書き込みはしません。') }
+            $title = Get-CssText 'ステージングを取り消します' 'Undo staging'
+            $confirm = Get-CssText '取り消す' 'Undo'
+            if (Test-CssSchemaSame $baseJson $live) { $lines.Add((Get-CssText '同期ジョブのルールはステージング開始時のままなので、ルールは書き換えません。' "The sync job's rules are the same as when staging started, so the rules won't be changed.")) }
             else {
-                $lines.Add('ステージング開始時に退避したスキーマを同期ジョブに書き込み（PUT）、ルールを元に戻します。')
-                $lines.Add('書き込む前に、ジョブの現行スキーマを作業フォルダーに退避します。書き込んだ後は読み直して確かめます。')
+                $lines.Add((Get-CssText '同期ジョブのルールを、ステージング開始時に退避したルールに書き戻します（スキーマの PUT）。' "Restores the sync job's rules to the rules backed up when staging started (schema update, PUT)."))
+                $lines.Add((Get-CssText '書き込む前に、同期ジョブの今のルールを作業フォルダーに退避します。書き込んだ後は読み直して確かめます。' "Before writing, backs up the sync job's current rules to the workspace folder. After writing, reads them back to verify."))
+                $graphWrite = $true
                 $changes = @(Compare-CssSchemaModel -Before (ConvertTo-CssSchemaModel -Json $live) -After (ConvertTo-CssSchemaModel -Json $baseJson))
             }
-            if ($state.Status -eq 'Published') { $lines.Add('反映した後なので、再開すると、Entra の値は次の実行で元のルールの値に戻ります。') }
+            if ($state.Status -eq 'Published') { $lines.Add((Get-CssText '反映した後なので、再開すると、次の実行で、Entra の値が元のルールの値に戻ります。' 'The rules were already published, so after the job resumes, the next run changes values in Entra back to what the original rules produce.')) }
+            else { $lines.Add((Get-CssText 'まだ反映していないので、Entra の値はステージング開始時のままです。再開すると、止めていたあいだの AD の変更だけが Entra に流れます。' "The rules haven't been published, so values in Entra are the same as when staging started. After the job resumes, only the AD changes made while it was paused flow to Entra.")) }
             $resume = $true
         }
         'pause' {
-            $title = '同期ジョブを一時停止します'
-            $confirm = '一時停止する'
-            $lines.Add('同期ジョブを一時停止（pause）します。ステージングの状態は変えません。')
+            $title = Get-CssText '同期ジョブを一時停止します' 'Pause the sync job'
+            $confirm = Get-CssText '一時停止する' 'Pause'
+            $lines.Add((Get-CssText '同期ジョブを一時停止（pause）します。止めているあいだ、AD の変更は Entra に流れず、Entra の値は今のまま変わりません。' "Pauses the sync job (pause). While it's paused, AD changes don't flow to Entra, and values in Entra stay as they are."))
+            $lines.Add((Get-CssText 'どこまで同期したかの記録は残るので、再開するとそこから続けます。ステージングの状態は変えません。' "The record of how far the job has synced is kept, so it continues from there when resumed. The staging status doesn't change."))
+            $graphWrite = $true
         }
         'resume' {
-            $title = '同期ジョブを再開します'
-            $confirm = '再開する'
-            $lines.Add('同期ジョブを再開します。スキーマは書き込みません。')
-            if ($state -and $state.Status -eq 'Staging') { $warnings.Add('ステージング中です。反映していない変更後のルールは使われず、ジョブの今のスキーマで同期が動きます。') }
+            $title = Get-CssText '同期ジョブを再開します' 'Resume the sync job'
+            $confirm = Get-CssText '再開する' 'Resume'
+            $lines.Add((Get-CssText '同期ジョブを再開します。ルールは書き換えず、同期ジョブの今のルールで同期します。' "Resumes the sync job. The rules aren't changed; the job syncs with its current rules."))
+            if ($state -and $state.Status -eq 'Staging') { $warnings.Add((Get-CssText 'ステージング中です。反映していない変更後のルールは使われず、同期ジョブの今のルールで同期が動きます。ステージングを終えるなら「反映して再開」か「取り消して再開」を使ってください。' "Staging is in progress. The proposed rules that haven't been published aren't used; the job syncs with its current rules. To finish staging, use ""Publish and resume"" or ""Undo and resume"".")) }
             $resume = $true
         }
-        default { throw "知らない操作です: $Action" }
+        default { throw (Get-CssText "知らない操作です: $Action" "Unknown action: $Action") }
     }
     [ordered]@{
         action   = $Action
         title    = $title
         confirm  = $confirm
-        target   = "$($job.Configuration)（$($job.JobId)）"
+        target   = Get-CssText "$($job.Configuration)（$($job.JobId)）" "$($job.Configuration) ($($job.JobId))"
         jobCode  = $job.Code
         lines    = @($lines)
         warnings = @($warnings)
         changes  = $changes
         resume   = $resume
+        graphWrite = $graphWrite
     }
 }
 
@@ -582,11 +693,11 @@ function Invoke-CssWebControl {
     <# 同期の制御（書き込み）。画面の確認ダイアログで確かめた後に呼ばれる #>
     param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][string]$Action, [string]$Resume)
     if (-not $Resume) { $Resume = 'start' }
-    if ($Resume -notin 'start', 'restart', 'none') { throw "再開の方法が違います: $Resume" }
+    if ($Resume -notin 'start', 'restart', 'none') { throw (Get-CssText "再開の方法が違います: $Resume" "Unknown resume option: $Resume") }
     $lock = $Shared.ControlLock
-    if (-not [System.Threading.Monitor]::TryEnter($lock, 2000)) { throw 'ほかの操作を実行中です' }
+    if (-not [System.Threading.Monitor]::TryEnter($lock, 2000)) { throw (Get-CssText 'ほかの操作を実行中です' 'Another operation is in progress') }
     try {
-        if ($Shared.Job -and $Shared.Job.State -eq 'running') { throw '単体テストか全体実行の途中です。終わってから操作してください' }
+        if ($Shared.Job -and $Shared.Job.State -eq 'running') { throw (Get-CssText '単体テストか全体実行の途中です。終わってから操作してください' 'A single-user test or full run is in progress. Wait until it finishes, then try again') }
         $ws = $Shared.WorkspacePath
         $restart = $Resume -eq 'restart'
         $noResume = $Resume -eq 'none'
@@ -596,8 +707,8 @@ function Invoke-CssWebControl {
                 'publish' { Publish-CssStaging -WorkspacePath $ws -Force -Restart:$restart -NoResume:$noResume }
                 'undo' { Undo-CssStaging -WorkspacePath $ws -Force -Restart:$restart -NoResume:$noResume }
                 'pause' { Suspend-CssSyncJob -WorkspacePath $ws -Force }
-                'resume' { if ($Resume -eq 'none') { throw '再開の方法を選んでください' }; Resume-CssSyncJob -WorkspacePath $ws -Force -Restart:$restart }
-                default { throw "知らない操作です: $Action" }
+                'resume' { if ($Resume -eq 'none') { throw (Get-CssText '再開の方法を選んでください' 'Choose how to resume') }; Resume-CssSyncJob -WorkspacePath $ws -Force -Restart:$restart }
+                default { throw (Get-CssText "知らない操作です: $Action" "Unknown action: $Action") }
             }
         }
         $Shared.EntraCache.Clear()
@@ -609,8 +720,16 @@ function Invoke-CssWebControl {
 #endregion
 
 function Invoke-CssWebApi {
-    <# API の振り分け。戻り値: Status（HTTP）、Body、Shutdown #>
-    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][string]$Method, [Parameter(Mandatory)][string]$Name, $Query, $Data)
+    <#
+        API の振り分け。戻り値: Status（HTTP）、Body、Shutdown
+        Language は画面が送る X-Css-Lang ヘッダー（ja か en）。ほかの値や、ないときは起動したときの言語（$Shared.Language）。
+        Pode はランスペースを使い回すので、要求ごとに必ず決め直す
+    #>
+    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][string]$Method, [Parameter(Mandatory)][string]$Name, $Query, $Data, [string]$Language)
+    $lang = Resolve-CssLanguage $Language
+    if (-not $lang) { $lang = Resolve-CssLanguage "$($Shared.Language)" }
+    if (-not $lang) { $lang = Get-CssDefaultLanguage }
+    $script:CssLanguage = $lang
     try {
         Enter-CssWebContext $Shared
         $arg = { param($n) $v = Get-CssWebArg $Data $n; if ($null -eq $v) { Get-CssWebArg $Query $n } else { $v } }
@@ -620,13 +739,15 @@ function Invoke-CssWebApi {
             'GET users' { Get-CssWebUser $Shared -Query (& $arg 'q') -Refresh:("$(& $arg 'refresh')" -eq '1') }
             'GET plan' { Get-CssWebPlan $Shared -Action (& $arg 'action') }
             'GET job' { Get-CssWebJob $Shared }
+            'GET schema-export' { Get-CssWebSchemaExport $Shared -Which (& $arg 'which') }
             'POST evaluate' { (Invoke-CssWebCapture { Invoke-CssWebEvaluate $Shared -Target (& $arg 'target') -Expression "$(& $arg 'expression')" -Identity (& $arg 'identity') }).Output | Select-Object -Last 1 }
             'POST mapping-save' { (Invoke-CssWebCapture { Save-CssWebMapping $Shared -Target (& $arg 'target') -Expression (& $arg 'expression') }).Output | Select-Object -Last 1 }
             'POST mapping-revert' { (Invoke-CssWebCapture { Save-CssWebMapping $Shared -Target (& $arg 'target') -Revert }).Output | Select-Object -Last 1 }
+            'POST schema-import' { (Invoke-CssWebCapture { Invoke-CssWebSchemaImport $Shared -Source (& $arg 'source') -Json "$(& $arg 'json')" -FileName "$(& $arg 'fileName')" -Apply:([bool](& $arg 'apply')) }).Output | Select-Object -Last 1 }
             'POST job-start' { Start-CssWebJob $Shared -Kind (& $arg 'kind') -Identity (& $arg 'identity') -Targets @(& $arg 'targets') -AllMappings:([bool](& $arg 'allMappings')) }
             'POST control' { Invoke-CssWebControl $Shared -Action (& $arg 'action') -Resume "$(& $arg 'resume')" }
             'POST shutdown' { [ordered]@{ ok = $true } }
-            default { return @{ Status = 404; Body = [ordered]@{ ok = $false; error = "API がありません: $Method $Name" }; Shutdown = $false } }
+            default { return @{ Status = 404; Body = [ordered]@{ ok = $false; error = (Get-CssText "API がありません: $Method $Name" "No such API: $Method $Name") }; Shutdown = $false } }
         }
         @{ Status = 200; Body = $body; Shutdown = ($Method -eq 'POST' -and $Name -eq 'shutdown') }
     }

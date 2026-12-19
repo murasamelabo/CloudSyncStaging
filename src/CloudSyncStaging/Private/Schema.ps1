@@ -32,7 +32,7 @@ function Get-CssUserRule {
             if ("$($om['targetObjectName'])" -eq $script:CssUserTargetObject) { return , $rule }
         }
     }
-    throw 'スキーマに User 向けの object mapping がありません'
+    throw (Get-CssText 'スキーマに User 向けの object mapping がありません' 'The schema has no object mapping for User')
 }
 
 function ConvertTo-CssSchemaModel {
@@ -116,7 +116,7 @@ function ConvertTo-CssSchemaModel {
             MatchingPriority = ($parts | Measure-Object MatchingPriority -Maximum).Maximum
             Merged           = $true
         }
-        $warnings.Add("$t の式が object mapping ごとに違います（$(($order) -join '、')）。サービスと同じく Coalesce でまとめた式で評価します: $expr")
+        $warnings.Add((Get-CssText "$t の式が、AD の user と inetOrgPerson のマッピングで違います（$(($order) -join '、')）。サービスは 2 つの式を Coalesce でまとめ、先の式に値があればその値を使うので、片方の式だけを変えても Entra の値が変わらないことがあります。ツールも、まとめた式で評価します: $expr" "The expression for $t differs between the AD user and inetOrgPerson mappings ($(($order) -join ', ')). The service combines the two expressions with Coalesce and uses the value of the first one if it has a value, so changing only one of them might not change the value in Entra. The tool also evaluates the combined expression: $expr"))
     }
 
     # ソース（AD）のオブジェクトの属性（式ビルダーの候補）。User 向けの object mapping のソースのオブジェクトの属性をまとめる
@@ -161,7 +161,7 @@ function Read-CssSchemaModel {
 function Get-CssJobSchemaJson {
     <# 同期ジョブの現行スキーマ（GET の本文そのまま） #>
     $res = Invoke-CssGraphRequest -Method GET -Path "$(Get-CssJobPath)/schema"
-    Assert-CssGraphOk $res 'スキーマの取得'
+    Assert-CssGraphOk $res (Get-CssText 'スキーマの取得' 'Getting the schema')
     $res.Raw
 }
 
@@ -266,7 +266,7 @@ function Compare-CssSchemaModel {
                 Target   = $t
                 Before   = if ($b) { $b.Expression } else { $null }
                 After    = if ($a) { $a.Expression } else { $null }
-                Detail   = if ($kind -eq 'OptionChanged') { "flowType $($b.FlowType)→$($a.FlowType)、defaultValue '$($b.DefaultValue)'→'$($a.DefaultValue)'" } else { $null }
+                Detail   = if ($kind -eq 'OptionChanged') { Get-CssText "flowType $($b.FlowType)→$($a.FlowType)、defaultValue '$($b.DefaultValue)'→'$($a.DefaultValue)'" "flowType $($b.FlowType)→$($a.FlowType), defaultValue '$($b.DefaultValue)'→'$($a.DefaultValue)'" } else { $null }
             }
         }
     }

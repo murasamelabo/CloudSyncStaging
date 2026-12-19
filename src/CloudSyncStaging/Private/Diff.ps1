@@ -18,6 +18,20 @@ $script:CssCategoryLabels = [ordered]@{
     OutOfScope = 'スコープ外のまま'
     Unknown    = '判定できない'
 }
+$script:CssCategoryLabelsEn = [ordered]@{
+    Create     = 'Create'
+    Delete     = 'Leaves scope (treated as delete)'
+    Update     = 'Attribute update'
+    NoChange   = 'No change'
+    OutOfScope = 'Stays out of scope'
+    Unknown    = 'Cannot determine'
+}
+
+function Get-CssCategoryLabel {
+    <# 分類の表示名（今の言語） #>
+    param([string]$Category)
+    Get-CssText "$($script:CssCategoryLabels[$Category])" "$($script:CssCategoryLabelsEn[$Category])"
+}
 
 function Get-CssDiffTarget {
     <# 評価するターゲット属性。既定は変わったマッピングだけ。-All なら両方のスキーマのすべて #>
@@ -37,6 +51,15 @@ function Format-CssValue {
 }
 
 function Get-CssUpnLocalPart([string]$Upn) { if ($Upn) { ($Upn -split '@')[0] } }
+
+function Get-CssApiSummaryText {
+    <# parseExpression の呼び出しの数え方の説明（CLI の出力と Web UI で使う） #>
+    param([int]$ThrottleLimit)
+    $s = $script:CssParseStats
+    $sec = [math]::Round($s.ApiMs / 1000, 1)
+    $par = if ($ThrottleLimit -gt 1 -and $s.Api -gt 1) { Get-CssText "、並列 $ThrottleLimit 本。時間は呼び出しごとの合計" "; $ThrottleLimit in parallel, time is the sum of all calls" } else { '' }
+    Get-CssText "API で $($s.Api) 回（$sec 秒$par）、保存した結果を使って $($s.Cache) 回、API を使わずに $($s.Local) 回" "$($s.Api) API calls ($sec s$par), $($s.Cache) from saved results, $($s.Local) without the API"
+}
 
 function Invoke-CssUserDiff {
     <#
@@ -65,7 +88,8 @@ function Invoke-CssUserDiff {
         elseif ($upn -and $EntraIndex.ByUpn.ContainsKey($upn.ToLowerInvariant())) {
             $cand = $EntraIndex.ByUpn[$upn.ToLowerInvariant()]
             $join = 'UpnCandidate'
-            $joinNote = if ($cand.onPremisesImmutableId) { "UPN が同じユーザー（$($cand.id)）がいるが、ソースアンカーが違う" } else { "UPN が同じクラウドのユーザー（$($cand.id)）がいる。作成のときにソフトマッチする可能性がある" }
+            $joinNote = if ($cand.onPremisesImmutableId) { Get-CssText "UPN が同じユーザー（$($cand.id)）がいるが、ソースアンカーが違う" "A user with the same UPN ($($cand.id)) exists, but its source anchor is different" }
+            else { Get-CssText "UPN が同じクラウドのユーザー（$($cand.id)）がいる。同期すると、新しく作らずにそのユーザーに紐付けられる（ソフトマッチ）可能性がある" "A cloud user with the same UPN ($($cand.id)) exists. Sync might match the AD user to it instead of creating a new user (soft match)" }
         }
     }
 
@@ -78,9 +102,10 @@ function Invoke-CssUserDiff {
     $rows = [System.Collections.Generic.List[object]]::new()
     if ($category -in 'NoChange', 'Create') {
         $n = 0
+        $activity = Get-CssText "$($AdObject.DistinguishedName) の評価" "Evaluating $($AdObject.DistinguishedName)"
         foreach ($t in $Targets) {
             $n++
-            if ($Targets.Count -gt 10) { Write-Progress -Id 1 -ParentId 0 -Activity "$($AdObject.DistinguishedName) の評価" -Status "$n / $($Targets.Count): $t" -PercentComplete ([int](100 * $n / $Targets.Count)) }
+            if ($Targets.Count -gt 10) { Write-Progress -Id 1 -ParentId 0 -Activity $activity -Status "$n / $($Targets.Count): $t" -PercentComplete ([int](100 * $n / $Targets.Count)) }
             Update-CssProgress @{ AttrDone = $n; AttrTotal = $Targets.Count; Attr = $t }
             $bm = if ($category -eq 'NoChange' -and $Before.Effective.Contains($t)) { $Before.Effective[$t] } else { $null }
             $am = if ($After.Effective.Contains($t)) { $After.Effective[$t] } else { $null }
@@ -96,10 +121,11 @@ function Invoke-CssUserDiff {
             elseif (-not $am) { 'Removed' }
             elseif ($br.NoFlow -ne $ar.NoFlow -or -not (Test-CssValueEqual $br.Values $ar.Values)) { 'Changed' }
             else { 'Same' }
-            if ($status -eq 'Removed') { $notes.Add('マッピングがなくなる。Entra の既存の値が消えるかは未確認') }
-            if ($ar -and $ar.NoFlow) { $notes.Add('変更後の値が空のため流れない（IgnoreFlowIfNullOrEmpty）') }
-            if ($bm -and $bm.Merged) { $notes.Add('変更前の式は users と inetOrgPersons で違い、Coalesce でまとめて評価した') }
-            if ($am -and $am.Merged) { $notes.Add('変更後の式は users と inetOrgPersons で違い、Coalesce でまとめて評価した') }
+            if ($status -eq 'Removed') { $notes.Add((Get-CssText 'マッピングがなくなる。Entra の既存の値が消えるかは未確認' 'The mapping is removed. Whether the existing value in Entra is cleared has not been verified')) }
+            if ($ar -and $ar.NoFlow) { $notes.Add((Get-CssText '変更後の値が空なので、この属性は Entra に送られず、Entra の今の値がそのまま残る（式の IgnoreFlowIfNullOrEmpty）' 'The value after the change is empty, so this attribute is not sent to Entra and the current value in Entra stays (IgnoreFlowIfNullOrEmpty in the expression)')) }
+            if ($bm -and $bm.Merged) { $notes.Add((Get-CssText '変更前の式は、AD の user と inetOrgPerson のマッピングで違う。サービスと同じく、スキーマで先に並ぶマッピングの式に値があればその値を、なければもう一方の値を使って評価した（Coalesce）' 'The expression before the change differs between the AD user and inetOrgPerson mappings. As the service does, the tool used the value of the mapping listed first in the schema, or the other value if that one is empty (Coalesce)')) }
+            if ($am -and $am.Merged) { $notes.Add((Get-CssText '変更後の式は、AD の user と inetOrgPerson のマッピングで違う。サービスと同じく、スキーマで先に並ぶマッピングの式に値があればその値を、なければもう一方の値を使って評価した（Coalesce）' 'The expression after the change differs between the AD user and inetOrgPerson mappings. As the service does, the tool used the value of the mapping listed first in the schema, or the other value if that one is empty (Coalesce)')) }
+            foreach ($evalNote in @(@($br, $ar) | Where-Object { $_ -and $_.Note } | ForEach-Object { $_.Note } | Select-Object -Unique)) { $notes.Add($evalNote) }
 
             $willChange = $null
             if ($entra -and $ev.Mapped -and $ar -and $ar.Ok -and -not $ar.NoFlow) {
@@ -109,7 +135,7 @@ function Invoke-CssUserDiff {
                     $auto = @($entraValues | Where-Object { $_ -imatch '^smtp:[^@]+@[^@]+\.onmicrosoft\.com$' -and @($ar.Values) -inotcontains $_ })
                     if ($auto.Count) {
                         $entraValues = @($entraValues | Where-Object { $auto -notcontains $_ })
-                        $notes.Add("Entra が自動で加えるアドレス（$($auto -join ', ')）は比べない")
+                        $notes.Add((Get-CssText "Entra が自動で加えるアドレス（$($auto -join ', ')）は比べない" "Addresses that Entra adds automatically ($($auto -join ', ')) are not compared"))
                     }
                 }
                 $willChange = -not (Test-CssValueEqual $ar.Values $entraValues)
@@ -117,13 +143,13 @@ function Invoke-CssUserDiff {
                     $entraValues[0] -ieq (Get-CssUpnLocalPart $entra.userPrincipalName)) {
                     # 値が空のとき、Entra は mailNickname に UPN の @ の前を入れる（2026-12-18 Zava で確認）
                     $willChange = $false
-                    $notes.Add('値が空のため、Entra では UPN の @ の前が入る')
+                    $notes.Add((Get-CssText '値が空のため、Entra では UPN の @ の前が入る' 'The value is empty, so Entra uses the part of the UPN before the @'))
                 }
-                if ($willChange -and $am.FlowType -eq 'ObjectAddOnly') { $willChange = $false; $notes.Add('作成のときだけ流れるマッピング（ObjectAddOnly）なので、既存のユーザーは変わらない') }
+                if ($willChange -and $am.FlowType -eq 'ObjectAddOnly') { $willChange = $false; $notes.Add((Get-CssText '作成のときだけ流れるマッピング（ObjectAddOnly）なので、既存のユーザーは変わらない' 'This mapping flows only when a user is created (ObjectAddOnly), so existing users do not change')) }
                 if ($willChange -and $t -eq 'UserPrincipalName' -and @($ev.Values)[0] -like '*.onmicrosoft.com' -and
                     (Get-CssUpnLocalPart @($ar.Values)[0]) -ieq (Get-CssUpnLocalPart @($ev.Values)[0])) {
                     $willChange = $false
-                    $notes.Add('UPN のサフィックスが Entra で確認済みのドメインでないため、Entra では onmicrosoft.com のドメインになる')
+                    $notes.Add((Get-CssText 'UPN のサフィックスが Entra で確認済みのドメインでないため、Entra では onmicrosoft.com のドメインになる' 'The UPN suffix is not a verified domain in Entra, so Entra uses the onmicrosoft.com domain'))
                 }
             }
             $rows.Add([pscustomobject]@{
@@ -140,13 +166,13 @@ function Invoke-CssUserDiff {
                     Note            = if ($notes.Count) { $notes -join ' / ' } else { $null }
                 })
         }
-        if ($Targets.Count -gt 10) { Write-Progress -Id 1 -Activity "$($AdObject.DistinguishedName) の評価" -Completed }
+        if ($Targets.Count -gt 10) { Write-Progress -Id 1 -Activity $activity -Completed }
         if ($category -eq 'NoChange' -and ($rows | Where-Object { $_.Status -in 'Changed', 'Added', 'Removed' })) { $category = 'Update' }
     }
 
     [pscustomobject]@{
         Category          = $category
-        CategoryLabel     = $script:CssCategoryLabels[$category]
+        CategoryLabel     = Get-CssCategoryLabel $category
         DistinguishedName = $AdObject.DistinguishedName
         SamAccountName    = @(Get-CssAdValue $AdObject 'sAMAccountName')[0]
         UserPrincipalName = $upn

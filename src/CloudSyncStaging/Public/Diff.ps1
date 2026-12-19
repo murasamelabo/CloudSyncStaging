@@ -14,8 +14,8 @@ function Initialize-CssDiffContext {
     $before = Read-CssSchemaModel -Path $BeforeSchemaPath -Label 'before'
     $after = Read-CssSchemaModel -Path $AfterSchemaPath -Label 'after'
     $warnings = [System.Collections.Generic.List[string]]::new()
-    foreach ($w in $before.Warnings) { $warnings.Add("変更前: $w") }
-    foreach ($w in $after.Warnings) { $warnings.Add("変更後: $w") }
+    foreach ($w in $before.Warnings) { $warnings.Add((Get-CssText "変更前: $w" "Before: $w")) }
+    foreach ($w in $after.Warnings) { $warnings.Add((Get-CssText "変更後: $w" "After: $w")) }
     $changes = @(Compare-CssSchemaModel -Before $before -After $after)
     $targets = Get-CssDiffTarget -Before $before -After $after -Changes $changes -Extra $Target -All:$AllMappings
 
@@ -26,7 +26,9 @@ function Initialize-CssDiffContext {
         $domain = $snapshot.Domain
         $need = Get-CssRequiredAdAttribute -SchemaPath $before.Path, $after.Path
         $missing = @($need | Where-Object { $n = $_; -not ($snapshot.Attributes | Where-Object { $_ -ieq $n }) })
-        if ($missing.Count) { $warnings.Add("AD のスナップショットに読んでいない属性があります（値がないものとして評価します）: $($missing -join ', ')") }
+        if ($missing.Count) { $warnings.Add((Get-CssText "AD のスナップショットに読んでいない属性があります（値がないものとして評価します）: $($missing -join ', ')" "The AD snapshot does not include some attributes (they are evaluated as having no value): $($missing -join ', ')")) }
+        $uncovered = @(Get-CssSnapshotUncoveredBase -Snapshot $snapshot -Models $before, $after)
+        if ($uncovered.Count) { $warnings.Add((Get-CssText "AD のスナップショットは、スコープの次の場所を読んでいません。そこにいるユーザーは評価に入りません（スナップショットを書き出し直してください）: $($uncovered -join '; ')" "The AD snapshot doesn't cover these scope locations. Users there aren't evaluated (export the snapshot again): $($uncovered -join '; ')")) }
     }
     else {
         $domain = Get-CssAdDomainInfo -Server $Server -Credential $Credential
@@ -48,10 +50,14 @@ function Test-CssUser {
     <#
     .SYNOPSIS
         ユーザー 1 件について、スコープ判定、紐付け、属性ごとの変更前後と Entra の現在値を出す。
+        Shows, for one user, the scope result, the matching, and each attribute before and after the change along with the current value in Entra.
     .DESCRIPTION
         評価する属性は、既定では変わったマッピングだけ。-AllMappings ですべて、-Target で指定したものを加える。
         スキーマを省略すると作業フォルダーのもの（Start-CssStaging で退避した変更前と、変更後）を使う。
         AD はライブ（LDAP）か、-AdSnapshotPath のスナップショットから読む。Entra の現在値には Connect-CssGraph が要る。
+        By default, only the changed mappings are evaluated. -AllMappings evaluates all of them, and -Target adds the ones you name.
+        If you omit the schemas, the ones in the workspace folder are used (before: the one backed up by Start-CssStaging; and after).
+        AD is read live (LDAP) or from the snapshot in -AdSnapshotPath. The current values in Entra require Connect-CssGraph.
     .EXAMPLE
         Test-CssUser -Identity cs-user01 -AllMappings
     #>
@@ -60,7 +66,8 @@ function Test-CssUser {
         [Parameter(Mandatory)][string]$Identity,
         [string]$BeforeSchemaPath, [string]$AfterSchemaPath, [string]$WorkspacePath,
         [string]$AdSnapshotPath, [string]$Server, [System.Management.Automation.PSCredential]$Credential,
-        [string[]]$Target, [switch]$AllMappings, [switch]$SkipEntra, [switch]$Raw
+        [string[]]$Target, [switch]$AllMappings, [switch]$SkipEntra, [switch]$Raw,
+        [ValidateRange(1, 16)][int]$ThrottleLimit = $script:CssDefaultThrottleLimit
     )
     $ctx = Initialize-CssDiffContext -BeforeSchemaPath $BeforeSchemaPath -AfterSchemaPath $AfterSchemaPath -WorkspacePath $WorkspacePath `
         -AdSnapshotPath $AdSnapshotPath -Server $Server -Credential $Credential -Target $Target -AllMappings:$AllMappings
@@ -73,8 +80,8 @@ function Test-CssUser {
         $attrs = Get-CssRequiredAdAttribute -SchemaPath $ctx.Before.Path, $ctx.After.Path
         @(Read-CssAdUser -Server $Server -Credential $Credential -Attributes $attrs -Identity $Identity)
     }
-    if ($ad.Count -eq 0) { throw "AD にユーザー $Identity が見つかりません" }
-    if ($ad.Count -gt 1) { throw "AD にユーザー $Identity が $($ad.Count) 件あります" }
+    if ($ad.Count -eq 0) { throw (Get-CssText "AD にユーザー $Identity が見つかりません" "User $Identity was not found in AD") }
+    if ($ad.Count -gt 1) { throw (Get-CssText "AD にユーザー $Identity が $($ad.Count) 件あります" "AD has $($ad.Count) users that match $Identity") }
     $index = $null
     if (-not $SkipEntra) {
         $index = Get-CssEntraUserIndex -Anchors @(Get-CssSourceAnchor $ad[0]) -UserPrincipalNames @(Get-CssAdValue $ad[0] 'userPrincipalName') -Mode Filter
@@ -82,14 +89,22 @@ function Test-CssUser {
     Initialize-CssParseCache (Join-Path (Resolve-CssWorkspace $WorkspacePath) 'cache/parse-cache.json')
     $script:CssParseStats = @{ Api = 0; Cache = 0; Local = 0; ApiMs = 0 }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    try { $u = Invoke-CssUserDiff -AdObject $ad[0] -Before $ctx.Before -After $ctx.After -Targets $ctx.Targets -Domain $ctx.Domain -EntraIndex $index }
+    try {
+        $reqs = @(Get-CssUserParseRequest -AdObject $ad[0] -Before $ctx.Before -After $ctx.After -Targets $ctx.Targets -Domain $ctx.Domain)
+        $null = Invoke-CssParsePrefetch -Requests $reqs -ThrottleLimit $ThrottleLimit
+        $u = Invoke-CssUserDiff -AdObject $ad[0] -Before $ctx.Before -After $ctx.After -Targets $ctx.Targets -Domain $ctx.Domain -EntraIndex $index
+    }
     finally { Save-CssParseCache }
     if ($Raw) { return $u }
-    Write-Host "$($u.SamAccountName)（$($u.DistinguishedName)）: $($u.CategoryLabel)"
-    Write-Host "  スコープ: 変更前 $($u.InScopeBefore)$(if ($u.ScopeReasonBefore) { "（$($u.ScopeReasonBefore)）" })、変更後 $($u.InScopeAfter)$(if ($u.ScopeReasonAfter) { "（$($u.ScopeReasonAfter)）" })"
-    Write-Host "  評価: API $($script:CssParseStats.Api) 回（$([math]::Round($script:CssParseStats.ApiMs / 1000, 1)) 秒）、キャッシュ $($script:CssParseStats.Cache) 回、ローカル $($script:CssParseStats.Local) 回。全体 $([math]::Round($sw.Elapsed.TotalSeconds, 1)) 秒"
-    Write-Host "  紐付け: $($u.Join)$(if ($u.EntraId) { "（Entra の ID $($u.EntraId)）" })$(if ($u.JoinNote) { "。$($u.JoinNote)" })"
-    if ($ctx.Targets.Count -eq 0) { Write-Host '  評価する属性がありません（マッピングの変更がありません。-AllMappings ですべて評価します）' }
+    $summaryText = Get-CssApiSummaryText -ThrottleLimit $ThrottleLimit
+    $elapsed = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    Write-Host (Get-CssText "$($u.SamAccountName)（$($u.DistinguishedName)）: $($u.CategoryLabel)" "$($u.SamAccountName) ($($u.DistinguishedName)): $($u.CategoryLabel)")
+    Write-Host (Get-CssText "  スコープ: 変更前 $($u.InScopeBefore)$(if ($u.ScopeReasonBefore) { "（$($u.ScopeReasonBefore)）" })、変更後 $($u.InScopeAfter)$(if ($u.ScopeReasonAfter) { "（$($u.ScopeReasonAfter)）" })" `
+            "  Scope: before $($u.InScopeBefore)$(if ($u.ScopeReasonBefore) { " ($($u.ScopeReasonBefore))" }), after $($u.InScopeAfter)$(if ($u.ScopeReasonAfter) { " ($($u.ScopeReasonAfter))" })")
+    Write-Host (Get-CssText "  評価: $summaryText。全体 $elapsed 秒" "  Evaluation: $summaryText. Total $elapsed s")
+    Write-Host (Get-CssText "  紐付け: $($u.Join)$(if ($u.EntraId) { "（Entra の ID $($u.EntraId)）" })$(if ($u.JoinNote) { "。$($u.JoinNote)" })" `
+            "  Matching: $($u.Join)$(if ($u.EntraId) { " (Entra object ID $($u.EntraId))" })$(if ($u.JoinNote) { ". $($u.JoinNote)" })")
+    if ($ctx.Targets.Count -eq 0) { Write-Host (Get-CssText '  評価する属性がありません（マッピングの変更がありません。-AllMappings ですべて評価します）' '  No attributes to evaluate (no mapping changed; use -AllMappings to evaluate all mappings)') }
     $u.Attributes | ForEach-Object {
         [pscustomobject]@{
             Target          = $_.Target
@@ -108,11 +123,18 @@ function Invoke-CssDiff {
     <#
     .SYNOPSIS
         スコープに入りうるユーザー全件を評価し、ルールの変更による差分を JSON と CSV に書き出す。
+        Evaluates every user who can be in scope and writes the changes caused by the rule change to JSON and CSV.
     .DESCRIPTION
         AD は、変更前と変更後の OU のスコープを合わせた場所から読む（どちらかに OU のスコープがなければドメイン全体）。
         評価する属性は、既定では変わったマッピングだけ（-AllMappings ですべて）。parseExpression の結果は
         作業フォルダーの cache/parse-cache.json にキャッシュする（式と、式が参照する属性の値が同じなら API を呼ばない）。
+        キャッシュにない呼び出しは、評価の前にまとめて並列で行う（-ThrottleLimit、既定 4。1 なら 1 件ずつ）。
         書き出す先は既定で作業フォルダーの reports。戻り値は結果（Summary、Users、JsonPath、CsvPath）。
+        AD is read from the combined OU scopes before and after the change (the whole domain if either has no OU scope).
+        By default, only the changed mappings are evaluated (-AllMappings evaluates all of them). parseExpression results are
+        cached in cache/parse-cache.json in the workspace folder (the API is not called again for the same expression and the same values of the attributes it uses).
+        Calls that are not in the cache are made in parallel before the evaluation (-ThrottleLimit, default 4; 1 makes them one at a time).
+        The output goes to reports in the workspace folder by default. Returns the result (Summary, Users, JsonPath, CsvPath).
     .EXAMPLE
         Invoke-CssDiff
     .EXAMPLE
@@ -124,23 +146,26 @@ function Invoke-CssDiff {
         [string]$AdSnapshotPath, [string]$Server, [System.Management.Automation.PSCredential]$Credential, [string[]]$SearchBase,
         [string[]]$Target, [switch]$AllMappings, [switch]$SkipEntra,
         [ValidateSet('Auto', 'Filter', 'All')][string]$EntraLookup = 'Auto',
-        [string]$OutputPath, [switch]$IncludeUnchanged, [switch]$IncludeOutOfScope
+        [string]$OutputPath, [switch]$IncludeUnchanged, [switch]$IncludeOutOfScope,
+        [ValidateRange(1, 16)][int]$ThrottleLimit = $script:CssDefaultThrottleLimit
     )
     $started = Get-Date
+    $language = $script:CssLanguage
     $ctx = Initialize-CssDiffContext -BeforeSchemaPath $BeforeSchemaPath -AfterSchemaPath $AfterSchemaPath -WorkspacePath $WorkspacePath `
         -AdSnapshotPath $AdSnapshotPath -Server $Server -Credential $Credential -Target $Target -AllMappings:$AllMappings
-    if ($ctx.Changes.Count -eq 0) { Write-Warning '変更前と変更後で、マッピングとスコープの設定が同じです' }
+    if ($ctx.Changes.Count -eq 0) { Write-Warning (Get-CssText '変更前と変更後で、マッピングとスコープの設定が同じです' 'The mappings and scope settings are the same before and after the change') }
 
     # AD
     $objects = if ($ctx.Snapshot) { $ctx.Snapshot.Objects }
     else {
         $attrs = Get-CssRequiredAdAttribute -SchemaPath $ctx.Before.Path, $ctx.After.Path
         $bases = if ($SearchBase) { $SearchBase } else { Get-CssSearchBase -Models $ctx.Before, $ctx.After }
-        Write-Host "AD を読みます: $(if ($bases) { $bases -join '; ' } else { 'ドメイン全体' })"
-        Update-CssProgress @{ Phase = 'AD を読んでいます' }
+        $where = if ($bases) { $bases -join '; ' } else { Get-CssText 'ドメイン全体' 'the whole domain' }
+        Write-Host (Get-CssText "AD を読みます: $where" "Reading AD: $where")
+        Update-CssProgress @{ Phase = (Get-CssText 'AD を読んでいます' 'Reading AD') }
         @(Read-CssAdUser -Server $Server -Credential $Credential -SearchBase $bases -Attributes $attrs)
     }
-    Write-Host "AD のユーザー: $($objects.Count) 件"
+    Write-Host (Get-CssText "AD のユーザー: $($objects.Count) 件" "AD users: $($objects.Count)")
 
     # スコープ
     $scoped = foreach ($o in $objects) {
@@ -151,11 +176,11 @@ function Invoke-CssDiff {
     # Entra
     $index = $null
     if (-not $SkipEntra) {
-        Update-CssProgress @{ Phase = 'Entra のユーザーを読んでいます' }
+        Update-CssProgress @{ Phase = (Get-CssText 'Entra のユーザーを読んでいます' 'Reading Entra users') }
         $anchors = @($relevant | ForEach-Object { Get-CssSourceAnchor $_.Ad })
         $upns = @($relevant | Where-Object { -not $_.Before.InScope -and $_.After.InScope } | ForEach-Object { @(Get-CssAdValue $_.Ad 'userPrincipalName')[0] })
         $index = Get-CssEntraUserIndex -Anchors $anchors -UserPrincipalNames $upns -Mode $EntraLookup
-        Write-Host "Entra のユーザーを読みました（$($index.Mode)、ソースアンカーで $($index.ByAnchor.Count) 件）"
+        Write-Host (Get-CssText "Entra のユーザーを読みました（$($index.Mode)、ソースアンカーで $($index.ByAnchor.Count) 件）" "Read Entra users ($($index.Mode), $($index.ByAnchor.Count) by source anchor)")
     }
 
     # 評価
@@ -166,13 +191,22 @@ function Invoke-CssDiff {
     $counts = [ordered]@{}
     foreach ($k in $script:CssCategoryLabels.Keys) { $counts[$k] = 0 }
     $i = 0
+    $activity = Get-CssText '差分の評価' 'Evaluating the changes'
+    $phase = Get-CssText '評価しています' 'Evaluating'
+    $unit = Get-CssText '人' 'users'
     try {
+        # まだキャッシュにない parseExpression の呼び出しを、前もって並列で行う（同じ式と入力は 1 回だけ）
+        Update-CssProgress @{ Phase = (Get-CssText '評価する式を集めています' 'Collecting the expressions to evaluate') }
+        $reqs = @(foreach ($s in $relevant) { Get-CssUserParseRequest -AdObject $s.Ad -Before $ctx.Before -After $ctx.After -Targets $ctx.Targets -Domain $ctx.Domain -ScopeBefore $s.Before -ScopeAfter $s.After })
+        $prefetched = Invoke-CssParsePrefetch -Requests $reqs -ThrottleLimit $ThrottleLimit
+        if ($prefetched) { Write-Host (Get-CssText "parseExpression を並列（$ThrottleLimit 本）で $prefetched 回呼びました" "Called parseExpression $prefetched times in parallel ($ThrottleLimit at a time)") }
         foreach ($s in $scoped) {
             $i++
             $isRelevant = $s.Before.InScope -ne $false -or $s.After.InScope -ne $false
             if (-not $isRelevant) { $counts['OutOfScope']++; if (-not $IncludeOutOfScope) { continue } }
-            Write-Progress -Activity '差分の評価' -Status "$i / $($scoped.Count)（API $($script:CssParseStats.Api) 回、キャッシュ $($script:CssParseStats.Cache) 回）" -PercentComplete ([int](100 * $i / [math]::Max(1, $scoped.Count)))
-            Update-CssProgress @{ Phase = '評価しています'; Done = $i; Total = $scoped.Count; Current = @(Get-CssAdValue $s.Ad 'sAMAccountName')[0] }
+            $st = $script:CssParseStats
+            Write-Progress -Activity $activity -Status (Get-CssText "$i / $($scoped.Count)（API で $($st.Api) 回、保存した結果を使って $($st.Cache) 回）" "$i / $($scoped.Count) ($($st.Api) API calls, $($st.Cache) from saved results)") -PercentComplete ([int](100 * $i / [math]::Max(1, $scoped.Count)))
+            Update-CssProgress @{ Phase = $phase; Done = $i; Total = $scoped.Count; Unit = $unit; Current = @(Get-CssAdValue $s.Ad 'sAMAccountName')[0] }
             $u = Invoke-CssUserDiff -AdObject $s.Ad -Before $ctx.Before -After $ctx.After -Targets $ctx.Targets -Domain $ctx.Domain -EntraIndex $index -ScopeBefore $s.Before -ScopeAfter $s.After
             if ($isRelevant) { $counts[$u.Category]++ }
             $users.Add($u)
@@ -180,7 +214,7 @@ function Invoke-CssDiff {
         }
     }
     finally {
-        Write-Progress -Activity '差分の評価' -Completed
+        Write-Progress -Activity $activity -Completed
         Save-CssParseCache
     }
 
@@ -202,16 +236,19 @@ function Invoke-CssDiff {
         CacheHits   = $script:CssParseStats.Cache
         Local       = $script:CssParseStats.Local
         ApiSec      = [math]::Round($script:CssParseStats.ApiMs / 1000, 1)
+        Parallel    = $ThrottleLimit
         ElapsedSec  = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
     }
     $result = [pscustomobject]@{
         Format        = 'CloudSyncStaging.Diff/1'
         GeneratedAt   = (Get-Date).ToString('o')
+        # 注記や理由を書いた言語（ja か en）。HTML レポートの表示もこの言語にする
+        Language      = $language
         Configuration = if ($script:CssConnection) { $script:CssConnection.ConfigurationName } else { $null }
         JobId         = if ($script:CssConnection) { $script:CssConnection.JobId } else { $null }
         BeforeSchema  = [pscustomobject]@{ Path = $ctx.Before.Path; Version = $ctx.Before.Version }
         AfterSchema   = [pscustomobject]@{ Path = $ctx.After.Path; Version = $ctx.After.Version; Source = $ctx.AfterSource }
-        AdSource      = if ($ctx.Snapshot) { "snapshot: $AdSnapshotPath（$($ctx.Snapshot.ExportedAt)）" } else { "ldap: $($ctx.Domain.Server)" }
+        AdSource      = if ($ctx.Snapshot) { Get-CssText "snapshot: $AdSnapshotPath（$($ctx.Snapshot.ExportedAt)）" "snapshot: $AdSnapshotPath ($($ctx.Snapshot.ExportedAt))" } else { "ldap: $($ctx.Domain.Server)" }
         Domain        = [pscustomobject]@{ Fqdn = $ctx.Domain.Fqdn; NetBiosName = $ctx.Domain.NetBiosName }
         EntraCompared = -not $SkipEntra
         AllMappings   = [bool]$AllMappings
@@ -234,8 +271,10 @@ function Invoke-CssDiff {
     else { Set-Content -LiteralPath $csvPath -Value '"Category","SamAccountName","UserPrincipalName","DistinguishedName","EntraId","Attribute","Status","Before","After","Entra","EntraWillChange","Error","Note"' -Encoding utf8BOM }
     Write-CssReportFile -Diff $result -Path $htmlPath
 
-    Write-Host ('分類: ' + (($counts.GetEnumerator() | ForEach-Object { "$($script:CssCategoryLabels[$_.Key]) $($_.Value)" }) -join '、'))
-    Write-Host "parseExpression: API $($summary.Api) 回（$($summary.ApiSec) 秒）、キャッシュ $($summary.CacheHits) 回、ローカル $($summary.Local) 回。全体 $($summary.ElapsedSec) 秒"
+    $categoryText = ($counts.GetEnumerator() | ForEach-Object { "$(Get-CssCategoryLabel $_.Key) $($_.Value)" }) -join (Get-CssText '、' ', ')
+    Write-Host (Get-CssText "分類: $categoryText" "Categories: $categoryText")
+    $summaryText = Get-CssApiSummaryText -ThrottleLimit $ThrottleLimit
+    Write-Host (Get-CssText "式の評価: $summaryText。全体 $($summary.ElapsedSec) 秒" "Expression evaluation: $summaryText. Total $($summary.ElapsedSec) s")
     Write-Host "HTML: $htmlPath"
     Write-Host "JSON: $jsonPath"
     Write-Host "CSV: $csvPath"
@@ -248,10 +287,14 @@ function Export-CssDiffReport {
     <#
     .SYNOPSIS
         差分の JSON（Invoke-CssDiff が書き出したもの）から、単一ファイルの HTML レポートを作る。作ったファイルのパスを返す。
+        Creates a single-file HTML report from a diff JSON file (written by Invoke-CssDiff). Returns the path of the created file.
     .DESCRIPTION
         Invoke-CssDiff は HTML も書き出すので、これは JSON から作り直すときに使う。
         レポートは差分のデータを JSON で埋め込んだ 1 つのファイルで、ブラウザーで開くと、分類や属性での絞り込み、検索、
         ユーザーごとの属性の変更前後と Entra の現在値の比較ができる。外部のファイルやネットワークには何も取りに行かない。
+        Invoke-CssDiff also writes the HTML, so use this to rebuild the report from the JSON.
+        The report is one file with the diff data embedded as JSON. Open it in a browser to filter by category or attribute, search,
+        and compare each user's attributes before and after the change with the current values in Entra. It loads no external files and uses no network.
     .EXAMPLE
         Export-CssDiffReport -Path .\staging\reports\diff-20261218-111451.json
     #>
@@ -263,7 +306,7 @@ function Export-CssDiffReport {
     process {
         $full = (Resolve-Path -LiteralPath $Path).ProviderPath
         $diff = Get-Content -LiteralPath $full -Raw | ConvertFrom-Json -Depth 50 -DateKind String
-        if ($diff.Format -ne 'CloudSyncStaging.Diff/1') { throw "差分の JSON の形式が違います: $($diff.Format)" }
+        if ($diff.Format -ne 'CloudSyncStaging.Diff/1') { throw (Get-CssText "差分の JSON の形式が違います: $($diff.Format)" "The diff JSON has an unexpected format: $($diff.Format)") }
         $out = if ($OutputPath) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath) } else { [System.IO.Path]::ChangeExtension($full, '.html') }
         Write-CssReportFile -Diff $diff -Path $out
         $out

@@ -21,6 +21,7 @@ param(
     [string]$AddContainer = 'OU=Lab Users,DC=ad,DC=murasamelabo,DC=net',
     [string]$ExcludeSam = 'cs-user03',
     [switch]$AllowWrites,
+    [switch]$UseDeviceCode,
     [int]$WaitTimeoutSec = 900
 )
 $ErrorActionPreference = 'Stop'
@@ -36,7 +37,7 @@ function Add-Result([string]$Step, [bool]$Ok, [string]$Detail) {
     Write-Host ("[{0}] {1}: {2}" -f $(if ($Ok) { 'OK' } else { 'NG' }), $Step, $Detail) -ForegroundColor $(if ($Ok) { 'Green' } else { 'Red' })
 }
 
-Connect-CssGraph -TenantId $TenantId -ClientId $ClientId
+Connect-CssGraph -TenantId $TenantId -ClientId $ClientId -UseDeviceCode:$UseDeviceCode
 # サインインの後から記録する（デバイスコードは記録しない）
 Start-Transcript -Path (Join-Path $WorkspacePath "e2e-$stamp.log") | Out-Null
 try {

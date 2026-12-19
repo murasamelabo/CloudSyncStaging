@@ -32,18 +32,18 @@ function Test-CssGraphAllowed {
     <# 許可リストにない呼び出しは送る前に例外にする。許可したルールを返す #>
     param([string]$Method, [string]$Path, [string]$Body)
     $pathPart = ($Path -split '\?', 2)[0]
-    if ($pathPart -match '\.\.|%2e|%2f|%5c|\\') { throw "許可リストにない Graph 呼び出しを拒否しました（パスに使えない文字）: $Method $pathPart" }
+    if ($pathPart -match '\.\.|%2e|%2f|%5c|\\') { throw (Get-CssText "許可リストにない Graph 呼び出しを拒否しました（パスに使えない文字）: $Method $pathPart" "Rejected a Graph call that isn't on the allowlist (the path has characters that aren't allowed): $Method $pathPart") }
     $rule = $script:CssAllowedRequests | Where-Object { $_.Method -eq $Method -and $Path -cmatch $_.Pattern } | Select-Object -First 1
-    if (-not $rule) { throw "許可リストにない Graph 呼び出しを拒否しました: $Method $pathPart" }
+    if (-not $rule) { throw (Get-CssText "許可リストにない Graph 呼び出しを拒否しました: $Method $pathPart" "Rejected a Graph call that isn't on the allowlist: $Method $pathPart") }
     if ($Path -cmatch '/restart$') {
-        # restart は resetScope が空のものだけ（ポータルの「プロビジョニングを再開する」と同じ）
+        # restart は resetScope が空のものだけ（ポータルの「プロビジョニングの再起動」と同じ）
         $criteria = $null
         if ($Body) { $criteria = ($Body | ConvertFrom-Json -AsHashtable)['criteria'] }
-        if ($criteria -and $criteria['resetScope']) { throw "restart の resetScope は空だけ許可しています: $($criteria['resetScope'])" }
+        if ($criteria -and $criteria['resetScope']) { throw (Get-CssText "restart の resetScope は空だけ許可しています: $($criteria['resetScope'])" "Only an empty resetScope is allowed for restart: $($criteria['resetScope'])") }
     }
     if ($Method -eq 'PUT') {
         $doc = $Body | ConvertFrom-Json -AsHashtable -Depth 200
-        if (-not $doc.ContainsKey('synchronizationRules')) { throw 'スキーマの PUT の本文に synchronizationRules がありません' }
+        if (-not $doc.ContainsKey('synchronizationRules')) { throw (Get-CssText 'スキーマの PUT の本文に synchronizationRules がありません' 'The body of the schema update (PUT) has no synchronizationRules') }
     }
     $rule
 }
@@ -53,19 +53,9 @@ function ConvertFrom-CssSecureString([securestring]$Value) {
 }
 
 function Request-CssToken {
-    <# トークン エンドポイントを呼ぶ。失敗したときはエラーの種類だけを返す（本文は出さない） #>
+    <# トークン エンドポイントを呼ぶ（Auth.ps1 の Invoke-CssTokenRequest）。失敗したときはエラーの種類だけを返す #>
     param([string]$TenantId, [hashtable]$Form)
-    try {
-        $tok = Invoke-RestMethod -Method Post -Uri "$script:CssLoginEndpoint/$TenantId/oauth2/v2.0/token" -Body $Form
-        return @{ Ok = $true; Token = $tok }
-    }
-    catch {
-        $err = $null
-        try { $err = $_.ErrorDetails.Message | ConvertFrom-Json } catch { }
-        $code = if ($err) { $err.error } else { 'request_failed' }
-        $desc = if ($err) { ($err.error_description -split "`r?`n")[0] } else { $_.Exception.Message }
-        return @{ Ok = $false; Error = $code; Description = $desc }
-    }
+    Invoke-CssTokenRequest -LoginEndpoint $script:CssLoginEndpoint -TenantId $TenantId -Form $Form
 }
 
 function Set-CssToken {
@@ -77,19 +67,27 @@ function Set-CssToken {
 }
 
 function Get-CssAccessToken {
-    if (-not $script:CssConnection -or -not $script:CssConnection.AccessToken) { throw '先に Connect-CssGraph でサインインしてください' }
+    if (-not $script:CssConnection -or -not $script:CssConnection.AccessToken) { throw (Get-CssText '先に Connect-CssGraph でサインインしてください' 'Sign in first with Connect-CssGraph') }
     if ((Get-Date).AddMinutes(5) -ge $script:CssConnection.ExpiresAt) {
-        if (-not $script:CssConnection.RefreshToken) { throw 'トークンの有効期限が切れます。Connect-CssGraph でサインインし直してください' }
         $c = $script:CssConnection
-        $r = Request-CssToken -TenantId $c.TenantId -Form @{
-            grant_type    = 'refresh_token'
-            client_id     = $c.ClientId
-            refresh_token = (ConvertFrom-CssSecureString $c.RefreshToken)
-            scope         = (($c.Scopes | ForEach-Object { "https://graph.microsoft.com/$_" }) + 'offline_access') -join ' '
+        # 並列の呼び出し（Invoke-CssParsePrefetch）では、ランスペースが同じ接続を使う。更新は鍵を取って 1 つずつ行う
+        $lock = if ($c.PSObject.Properties['Lock']) { $c.Lock } else { $null }
+        if ($lock) { [System.Threading.Monitor]::Enter($lock) }
+        try {
+            if ((Get-Date).AddMinutes(5) -ge $c.ExpiresAt) {
+                if (-not $c.RefreshToken) { throw (Get-CssText 'トークンの有効期限が切れます。Connect-CssGraph でサインインし直してください' 'The token is about to expire. Sign in again with Connect-CssGraph') }
+                $r = Request-CssToken -TenantId $c.TenantId -Form @{
+                    grant_type    = 'refresh_token'
+                    client_id     = $c.ClientId
+                    refresh_token = (ConvertFrom-CssSecureString $c.RefreshToken)
+                    scope         = (($c.Scopes | ForEach-Object { "https://graph.microsoft.com/$_" }) + 'offline_access') -join ' '
+                }
+                if (-not $r.Ok) { throw (Get-CssText "トークンの更新に失敗しました（$($r.Error)）。Connect-CssGraph でサインインし直してください" "Couldn't refresh the token ($($r.Error)). Sign in again with Connect-CssGraph") }
+                Set-CssToken $r.Token
+                Write-Verbose (Get-CssText 'トークンを更新しました' 'Refreshed the token')
+            }
         }
-        if (-not $r.Ok) { throw "トークンの更新に失敗しました（$($r.Error)）。Connect-CssGraph でサインインし直してください" }
-        Set-CssToken $r.Token
-        Write-Verbose 'トークンを更新しました'
+        finally { if ($lock) { [System.Threading.Monitor]::Exit($lock) } }
     }
     ConvertFrom-CssSecureString $script:CssConnection.AccessToken
 }
@@ -107,7 +105,7 @@ function Invoke-CssGraphRequest {
         [string]$Body
     )
     $rule = Test-CssGraphAllowed -Method $Method -Path $Path -Body $Body
-    if ($rule.Write) { Write-Verbose "Graph に書き込みます: $Method $(($Path -split '\?')[0])" }
+    if ($rule.Write) { Write-Verbose (Get-CssText "Graph に書き込みます: $Method $(($Path -split '\?')[0])" "Writing to Graph: $Method $(($Path -split '\?')[0])") }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     for ($attempt = 1; ; $attempt++) {
         $p = @{
@@ -126,7 +124,7 @@ function Invoke-CssGraphRequest {
             $wait = [math]::Min(60, [math]::Pow(2, $attempt))
             $ra = $resp.Headers['Retry-After']
             if ($ra) { $sec = 0; if ([int]::TryParse([string]@($ra)[0], [ref]$sec)) { $wait = [math]::Max(1, $sec) } }
-            Write-Warning "Graph が HTTP $status を返しました。$wait 秒待って再試行します（$attempt 回目）"
+            Write-Warning (Get-CssText "Graph が HTTP $status を返しました。$wait 秒待って再試行します（$attempt 回目）" "Graph returned HTTP $status. Retrying in $wait seconds (attempt $attempt)")
             Start-Sleep -Seconds $wait
             continue
         }
@@ -157,13 +155,13 @@ function Get-CssGraphErrorText {
 function Assert-CssGraphOk {
     param($Response, [string]$What)
     if ($Response.Ok) { return }
-    $hint = if ($Response.Status -eq 401) { '（権限が足りない可能性があります。Synchronization.ReadWrite.All、Application.Read.All、User.Read.All が要ります）' } else { '' }
-    throw "$What に失敗しました: $(Get-CssGraphErrorText $Response)$hint"
+    $hint = if ($Response.Status -eq 401) { Get-CssText '（権限が足りない可能性があります。Synchronization.ReadWrite.All、Application.Read.All、User.Read.All が要ります）' ' (permissions may be missing: Synchronization.ReadWrite.All, Application.Read.All, and User.Read.All are required)' } else { '' }
+    throw (Get-CssText "$What に失敗しました: $(Get-CssGraphErrorText $Response)$hint" "$What failed: $(Get-CssGraphErrorText $Response)$hint")
 }
 
 function Invoke-CssGraphPagedGet {
     <# @odata.nextLink をたどって value を全部返す。次のページも許可リストで確かめる #>
-    param([Parameter(Mandatory)][string]$Path, [string]$What = '一覧の取得')
+    param([Parameter(Mandatory)][string]$Path, [string]$What = (Get-CssText '一覧の取得' 'Getting the list'))
     $next = $Path
     while ($next) {
         $res = Invoke-CssGraphRequest -Method GET -Path $next
@@ -175,12 +173,12 @@ function Invoke-CssGraphPagedGet {
 }
 
 function Get-CssJobPath {
-    if (-not $script:CssConnection -or -not $script:CssConnection.JobId) { throw '先に Connect-CssGraph でサインインし、同期ジョブを見つけてください' }
+    if (-not $script:CssConnection -or -not $script:CssConnection.JobId) { throw (Get-CssText '先に Connect-CssGraph でサインインし、同期ジョブを見つけてください' 'Sign in first with Connect-CssGraph, which also finds the sync job') }
     "/v1.0/servicePrincipals/$($script:CssConnection.ServicePrincipalId)/synchronization/jobs/$($script:CssConnection.JobId)"
 }
 
 function Get-CssParseExpressionPath {
-    if (-not $script:CssConnection -or -not $script:CssConnection.ServicePrincipalId) { throw '先に Connect-CssGraph でサインインしてください' }
+    if (-not $script:CssConnection -or -not $script:CssConnection.ServicePrincipalId) { throw (Get-CssText '先に Connect-CssGraph でサインインしてください' 'Sign in first with Connect-CssGraph') }
     # ジョブ用の jobs/{id}/schema/parseExpression は Cloud Sync では 404 になる（spike/README.md）
     "/v1.0/servicePrincipals/$($script:CssConnection.ServicePrincipalId)/synchronization/templates/$script:CssJobTemplateId/schema/parseExpression"
 }

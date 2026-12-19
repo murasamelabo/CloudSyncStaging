@@ -11,6 +11,8 @@ param([string]$Group)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+# 文言は日本語で確かめる（英語は「表示の言語」のテストで確かめる）
+$env:CSS_LANGUAGE = 'ja'
 Import-Module (Join-Path $root 'src/CloudSyncStaging/CloudSyncStaging.psd1') -Force
 . (Join-Path $PSScriptRoot 'Fixtures.ps1')
 $script:Mod = Get-Module CloudSyncStaging
@@ -283,6 +285,68 @@ Test-It '[属性] だけの式と変数だけの式は、parseExpression を呼�
         Assert-Equal 'Constant:%DomainFQDN%' (ConvertTo-CssMappingSourceJson '%DomainFQDN%' | ConvertFrom-Json | ForEach-Object { "$($_.type):$($_.name)" })
     }
 }
+Test-It 'IIF の空の引数は目印の文字列にして送る（ほかの関数の空の引数と、文字列の中はそのまま）' {
+    InModule {
+        $lp = 'IIF(IsPresent([pwdLastSet]), FormatDateTime(DateFromNum([pwdLastSet]), "RoundtripKind", , "yyyyMMddHHmmss.0Z"), )'
+        $r = ConvertTo-CssParseableExpression $lp
+        Assert-Equal 'True' "$($r.Rewritten)"
+        Assert-Equal 'IIF(IsPresent([pwdLastSet]), FormatDateTime(DateFromNum([pwdLastSet]), "RoundtripKind", , "yyyyMMddHHmmss.0Z"),  "__CSS_NO_VALUE__")' $r.Expression '既定の LastPasswordChangeTimestamp'
+        Assert-Equal 'IIF([a]="x",  "__CSS_NO_VALUE__", "b")' (ConvertTo-CssParseableExpression 'IIF([a]="x", , "b")').Expression '途中の空の引数'
+        Assert-Equal 'Join(",", IIF(IsPresent([a]), [a],  "__CSS_NO_VALUE__"), "z")' (ConvertTo-CssParseableExpression 'Join(",", IIF(IsPresent([a]), [a], ), "z")').Expression '入れ子'
+        foreach ($e in 'Join(",", "a", )', 'FormatDateTime([x], , "yyyy", "yyyy")', 'Join("", "IIF(a, , )", [x])', 'IIF(IsPresent([a]), "a", "b")', '[a,b]', 'iif ([a]="1", "y", "n")') {
+            $c = ConvertTo-CssParseableExpression $e
+            Assert-Equal "False|$e" "$($c.Rewritten)|$($c.Expression)" $e
+        }
+        Assert-Equal 'True' "$((ConvertTo-CssParseableExpression 'iif ([a]="1", "y", )').Rewritten)" '大文字小文字と、関数名の後の空白'
+    }
+}
+Test-It 'IIF の空の引数は値なしとして評価し、注記を付ける' {
+    InModule {
+        param($d, $fake)
+        $script:CssParseInvoker = $fake
+        $script:CssParseCache = @{}; $script:CssParseCachePath = $null
+        $m = [pscustomobject]@{ Target = 'Title'; Type = 'Function'; Name = 'IIF'; Expression = 'IIF(IsPresent([title]), Trim([title]), )'; Attributes = @('title'); FlowType = 'Always'; DefaultValue = $null; Merged = $false }
+        $r1 = Invoke-CssMappingEvaluation -Mapping $m -AdObject ([pscustomobject]@{ DistinguishedName = 'x'; ObjectType = 'user'; Attributes = @{ title = ' Mgr ' } }) -Domain $d
+        Assert-Equal 'True|Mgr' "$($r1.Ok)|$($r1.Values)"
+        $r2 = Invoke-CssMappingEvaluation -Mapping $m -AdObject ([pscustomobject]@{ DistinguishedName = 'y'; ObjectType = 'user'; Attributes = @{ department = 'D' } }) -Domain $d
+        Assert-Equal 'True|0' "$($r2.Ok)|$(@($r2.Values).Count)" '目印は値なしに戻す'
+        Assert-True ($r2.Note -like '*IIF の空の引数*') $r2.Note
+        $r3 = Resolve-CssNoValueResult ([pscustomobject]@{ Ok = $true; Values = @('a__CSS_NO_VALUE__'); Error = $null; By = 'api' })
+        Assert-Equal 'False' "$($r3.Ok)" '目印が値の一部になったら評価できない'
+        $plain = Invoke-CssMappingEvaluation -Mapping ([pscustomobject]@{ Target = 'Title'; Type = 'Attribute'; Name = 'title'; Expression = '[title]'; Attributes = @('title'); Merged = $false }) -AdObject ([pscustomobject]@{ Attributes = @{ title = 'T' } }) -Domain $d
+        Assert-Equal '' "$($plain.Note)" 'ほかの式には注記を付けない'
+    } $domain, $script:TFakeParse
+}
+Test-It '並列の呼び出し: 同じ式と入力は 1 回だけ呼んでキャッシュに入れ、数え方は 1 件ずつのときと同じ' {
+    InModule {
+        param($d, $fake)
+        $script:CssParseInvoker = $fake
+        $script:CssParseCache = [hashtable]::Synchronized(@{}); $script:CssParseCachePath = $null
+        $script:CssParseStats = @{ Api = 0; Cache = 0; Local = 0; ApiMs = 0 }
+        $m = ConvertTo-CssSchemaModel -Json (New-TSchema)
+        $objs = @(foreach ($i in 1..6) { [pscustomobject]@{ DistinguishedName = "u$i"; ObjectType = 'user'; Attributes = @{ department = " D$($i % 3) " } } })
+        $reqs = @(foreach ($o in $objs) { Get-CssParseRequest -Mapping $m.Effective['Department'] -AdObject $o -Domain $d })
+        Assert-Equal 3 (Invoke-CssParsePrefetch -Requests $reqs -ThrottleLimit 3) '入力の違う 3 通りだけ呼ぶ'
+        Assert-Equal 3 $script:CssParseStats.Api
+        $by = foreach ($o in $objs) { $r = Invoke-CssMappingEvaluation -Mapping $m.Effective['Department'] -AdObject $o -Domain $d; "$($r.By):$($r.Values)" }
+        Assert-Equal 'api:D1|api:D2|api:D0|cache:D1|cache:D2|cache:D0' ($by -join '|')
+        Assert-Equal '3|3' "$($script:CssParseStats.Api)|$($script:CssParseStats.Cache)"
+        Assert-Equal 0 (Invoke-CssParsePrefetch -Requests $reqs -ThrottleLimit 3) 'キャッシュにあるものは呼ばない'
+    } $domain, $script:TFakeParse
+}
+Test-It '並列の呼び出し: 失敗したら止めて例外にする。1 本なら前もって呼ばない' {
+    InModule {
+        param($d)
+        $script:CssParseInvoker = { param($e, $p) if ($p[0].value -eq 'boom') { throw 'HTTP 401' }; [pscustomobject]@{ Ok = $true; Values = @($p[0].value); Error = $null } }
+        $m = ConvertTo-CssSchemaModel -Json (New-TSchema)
+        $reqs = @(foreach ($v in 'a', 'boom', 'c', 'd', 'e') { Get-CssParseRequest -Mapping $m.Effective['Department'] -AdObject ([pscustomobject]@{ Attributes = @{ department = $v } }) -Domain $d })
+        $script:CssParseCache = [hashtable]::Synchronized(@{}); $script:CssParseCachePath = $null
+        Assert-Throws { $null = Invoke-CssParsePrefetch -Requests $reqs -ThrottleLimit 2 } '*HTTP 401*'
+        $script:CssParseCache = [hashtable]::Synchronized(@{})
+        Assert-Equal 0 (Invoke-CssParsePrefetch -Requests $reqs -ThrottleLimit 1)
+        Assert-Equal 0 $script:CssParseCache.Count
+    } $domain
+}
 #endregion
 
 #region Entra
@@ -370,6 +434,21 @@ Test-It '二回目はキャッシュを使い、API を呼ばない' {
     Assert-True ($r.Summary.CacheHits -gt 0) 'キャッシュ'
     Assert-True (Test-Path (Join-Path $diffWork 'cache/parse-cache.json')) 'キャッシュのファイル'
 }
+Test-It 'スナップショットがスコープの OU を読んでいなければ警告する' {
+    $j = Get-Content -LiteralPath $snapPath -Raw | ConvertFrom-Json
+    $j.searchBase = @('OU=Pilot,DC=contoso,DC=example')
+    $narrow = Join-Path $tmp 'ad-pilot.json'
+    $j | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $narrow -Encoding utf8
+    $r = Invoke-CssDiff -BeforeSchemaPath $beforePath -AfterSchemaPath $afterPath -AdSnapshotPath $narrow -WorkspacePath $diffWork -Target UserPrincipalName -WarningAction SilentlyContinue 6>$null
+    $w = @($r.Warnings | Where-Object { $_ -like '*スコープの次の場所*' })
+    Assert-Equal 1 $w.Count ($r.Warnings -join ' / ')
+    Assert-True ($w[0] -like '*OU=Other,DC=contoso,DC=example*' -and $w[0] -notlike '*OU=Pilot*') $w[0]
+    Assert-True (-not ($script:Diff.Warnings -like '*スコープの次の場所*')) 'ドメイン全体のスナップショットでは警告しない'
+    $j.searchBase = @('OU=Pilot,DC=contoso,DC=example', 'OU=Other,DC=contoso,DC=example')
+    $j | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $narrow -Encoding utf8
+    $r = Invoke-CssDiff -BeforeSchemaPath $beforePath -AfterSchemaPath $afterPath -AdSnapshotPath $narrow -WorkspacePath $diffWork -Target UserPrincipalName -WarningAction SilentlyContinue 6>$null
+    Assert-True (-not ($r.Warnings -like '*スコープの次の場所*')) '両方の OU を読んでいれば警告しない'
+}
 Test-It 'ユーザー 1 件の評価（-AllMappings）' {
     $rows = @(Test-CssUser -Identity u4 -BeforeSchemaPath $beforePath -AfterSchemaPath $afterPath -AdSnapshotPath $snapPath -WorkspacePath $diffWork -AllMappings -SkipEntra -WarningAction SilentlyContinue 6>$null)
     Assert-Equal 11 $rows.Count
@@ -386,6 +465,15 @@ Test-It 'Entra が自動で入れる値（mailNickname、onmicrosoft.com のア�
     Assert-Equal 'False' "$($proxy.EntraWillChange)"
     Assert-True ($proxy.Note -like '*onmicrosoft.com*') $proxy.Note
     Assert-Equal 'AccountEnabled|DnsDomainName' ((@($rows | Where-Object EntraWillChange) | ForEach-Object { $_.Target }) -join '|') 'Entra と違うもの（代わりの Entra には accountEnabled と onPremisesDomainName がない）'
+}
+Test-It '並列（-ThrottleLimit 4）と 1 件ずつ（1）で、差分と API の回数が同じ' {
+    $p = @{ BeforeSchemaPath = $beforePath; AfterSchemaPath = $afterPath; AdSnapshotPath = $snapPath; AllMappings = $true; WarningAction = 'SilentlyContinue' }
+    $a = Invoke-CssDiff @p -WorkspacePath (Join-Path $tmp 'diff-par1') -ThrottleLimit 1 6>$null
+    $b = Invoke-CssDiff @p -WorkspacePath (Join-Path $tmp 'diff-par4') -ThrottleLimit 4 6>$null
+    Assert-True ($a.Summary.Api -gt 4) "API の回数: $($a.Summary.Api)"
+    Assert-Equal "$($a.Summary.Api)|$($a.Summary.CacheHits)|$($a.Summary.Local)" "$($b.Summary.Api)|$($b.Summary.CacheHits)|$($b.Summary.Local)"
+    Assert-Equal ($a.Users | ConvertTo-Json -Depth 12 -Compress) ($b.Users | ConvertTo-Json -Depth 12 -Compress) 'ユーザーごとの結果'
+    Assert-Equal '1|4' "$($a.Summary.Parallel)|$($b.Summary.Parallel)"
 }
 #endregion
 
@@ -502,6 +590,56 @@ Test-It 'サービスが式を書き換えたら、再開せずに止める' {
     Publish-CssStaging -WorkspacePath $w -Force -WarningAction SilentlyContinue 6>$null
     Assert-Equal 'POST pause,PUT schema' (Get-TCalls) 'start しない'
     Assert-Equal 'Staging' (Get-Content (Join-Path $w 'state.json') -Raw | ConvertFrom-Json).Status
+}
+Test-It '変更後のスキーマを JSON で読み込む（確かめてから書き、前のものは退避する）' {
+    Reset-TGraph (New-TSchema)
+    $w = Join-Path $tmp 'ws-import'
+    $null = Start-CssStaging -WorkspacePath $w -Force 6>$null
+    $f = Join-Path $tmp 'import.json'
+    $dept = New-TFunc 'Join' @((New-TConst '-'), (New-TAttr 'department'), (New-TAttr 'title'))
+    New-TSchema -UserMappings (Set-TMapping (Get-TUserMappings) 'Department' $dept) | Set-Content -LiteralPath $f -Encoding utf8
+    $r = Import-CssProposedSchema -Path $f -WorkspacePath $w -Confirm:$false -WarningVariable wv -WarningAction SilentlyContinue 6>$null
+    Assert-Equal 'Department' (@($r.Changes).Target -join ',')
+    Assert-True ("$wv" -like '*Coalesce*') '片方の object mapping だけ変えたスキーマは警告する'
+    Assert-True ($r.Backup -and (Test-Path $r.Backup)) '前の schema-proposed.json を退避する'
+    $st = Get-Content (Join-Path $w 'state.json') -Raw | ConvertFrom-Json
+    Assert-Equal 'ImportProposed|' "$(@($st.History)[-1].Action)|$($st.ProposedBaseSchemaPath)"
+    Assert-Equal 'Department' (@(Compare-CssSchema -WorkspacePath $w -WarningAction SilentlyContinue 6>$null).Target -join ',')
+    $bad = Join-Path $tmp 'import-bad.json'
+    '{"x":1}' | Set-Content -LiteralPath $bad -Encoding utf8
+    Assert-Throws { Import-CssProposedSchema -Path $bad -WorkspacePath $w -Confirm:$false 6>$null } '*synchronizationRules*'
+    'not json' | Set-Content -LiteralPath $bad -Encoding utf8
+    Assert-Throws { Import-CssProposedSchema -Path $bad -WorkspacePath $w -Confirm:$false 6>$null } '*読めません*'
+    (New-TSchema) -replace '"sourceDirectoryName": "Active Directory"', '"sourceDirectoryName": "other.example"' | Set-Content -LiteralPath $bad -Encoding utf8
+    Assert-Throws { Import-CssProposedSchema -Path $bad -WorkspacePath $w -Confirm:$false 6>$null } '*ソースのディレクトリ*'
+    Import-CssProposedSchema -Path $f -WorkspacePath $w -WhatIf -WarningAction SilentlyContinue 6>$null
+    Assert-Equal 'POST pause' (Get-TCalls) 'Graph には書き込まない'
+}
+Test-It 'ポータルの編集を取り込んでから編集したら、その後にジョブが変わっていなければ反映できる' {
+    Reset-TGraph (New-TSchema)
+    $w = Join-Path $tmp 'ws-import-job'
+    $null = Start-CssStaging -WorkspacePath $w -Force 6>$null
+    InModule { $script:TG.Schema = $script:TG.Schema -replace '"expression":\s*"Trim\(\[department\]\)"', '"expression": "Trim([company])"' }
+    $r = Import-CssProposedSchema -FromJob -WorkspacePath $w -Confirm:$false 6>$null
+    Assert-Equal 'Department' (@($r.Changes).Target -join ',')
+    $st = Get-Content (Join-Path $w 'state.json') -Raw | ConvertFrom-Json
+    Assert-True ($st.ProposedBaseSchemaPath -and (Test-Path $st.ProposedBaseSchemaPath)) '取り込んだときのジョブのスキーマを残す'
+    $null = Set-CssUserMapping -WorkspacePath $w -TargetAttribute Title -SourceJson $deptSource
+    Publish-CssStaging -WorkspacePath $w -Force 6>$null
+    Assert-Equal 'POST pause,PUT schema,POST start' (Get-TCalls)
+    $live = InModule { param($j) ConvertTo-CssSchemaModel -Json $j } (Get-TLiveSchema)
+    Assert-Equal 'Trim([company])|Upper([department])' "$($live.Effective['Department'].Expression)|$($live.Effective['Title'].Expression)"
+}
+Test-It '取り込んだ後にジョブのスキーマが変わったら、反映を止める' {
+    Reset-TGraph (New-TSchema)
+    $w = Join-Path $tmp 'ws-import-job2'
+    $null = Start-CssStaging -WorkspacePath $w -Force 6>$null
+    InModule { $script:TG.Schema = $script:TG.Schema -replace '"expression":\s*"Trim\(\[department\]\)"', '"expression": "Trim([company])"' }
+    $null = Import-CssProposedSchema -FromJob -WorkspacePath $w -Confirm:$false 6>$null
+    $null = Set-CssUserMapping -WorkspacePath $w -TargetAttribute Title -SourceJson $deptSource
+    InModule { $script:TG.Schema = $script:TG.Schema -replace 'OU=Pilot', 'OU=Pilot2' }
+    Assert-Throws { Publish-CssStaging -WorkspacePath $w -Force 6>$null } '*両方*'
+    Assert-Equal 'POST pause' (Get-TCalls)
 }
 #endregion
 
@@ -638,6 +776,21 @@ Test-It '単体テストと全体実行の本体: 結果とレポートの URL �
     Assert-True (Test-Path $job.Result.htmlPath) 'レポート'
     Assert-True ($job.Progress.Total -gt 0) "進捗: $($job.Progress.Done)/$($job.Progress.Total)"
 }
+Test-It '単体テストの結果にも、評価のときの警告を入れる' {
+    $j = Get-Content -LiteralPath $snapPath -Raw | ConvertFrom-Json
+    $j.searchBase = @('OU=Nowhere,DC=contoso,DC=example')
+    $narrow = Join-Path $tmp 'ad-nowhere.json'
+    $j | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $narrow -Encoding utf8
+    $old = $script:WebShared.AdSnapshotPath
+    try {
+        $script:WebShared.AdSnapshotPath = $narrow
+        $job = [hashtable]::Synchronized(@{ Id = 't3'; Kind = 'user'; State = 'running'; Identity = 'u4'; AllMappings = $false; Targets = @('Department'); Progress = [hashtable]::Synchronized(@{}) })
+        InModule { param($s, $j) Invoke-CssWebJobBody -Shared $s -Job $j } $script:WebShared, $job
+        Assert-Equal 'done' $job.State $job.Error
+        Assert-True (@($job.Result.warnings) -like '*スコープの次の場所*') (@($job.Result.warnings) -join ' / ')
+    }
+    finally { $script:WebShared.AdSnapshotPath = $old; $script:WebShared.AdCache = $null }
+}
 Test-It '単体テストは別の実行空間で動かす。実行中は次を始めない。属性名でないものは捨てる' {
     $s = $script:WebShared
     $s.Job = @{ State = 'running'; Kind = 'diff' }
@@ -715,6 +868,134 @@ Start-CssWebUI -WorkspacePath '$($w -replace "'", "''")' -AdSnapshotPath '$($sna
         if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
     }
 }
+Test-It 'JSON の読み込み: 確かめるだけでは書かない。読み込むと式エディターに出る。書き出しもできる' {
+    Reset-TGraph (New-TSchema)
+    $w = Join-Path $tmp 'ws-web-import'
+    $script:WebShared = InModule { param($w, $s) New-CssWebShared -WorkspacePath $w -AdSnapshotPath $s } $w, $snapPath
+    $r = Invoke-TApi POST schema-import @{ source = 'file'; json = '{}'; fileName = 'x.json' }
+    Assert-True ($r.Status -eq 400 -and $r.Body.error -like '*ステージング*') 'ステージング前は読み込めない'
+    $null = Invoke-TApi POST control @{ action = 'start' }
+    $dept = New-TFunc 'Join' @((New-TConst '-'), (New-TAttr 'department'), (New-TAttr 'title'))
+    $json = New-TSchema -UserMappings (Set-TMapping (Get-TUserMappings) 'Department' $dept) -InetOrgMappings (Set-TMapping (Get-TUserMappings) 'Department' $dept)
+    $r = Invoke-TApi POST schema-import @{ source = 'file'; json = $json; fileName = 'edited.json'; apply = $false }
+    Assert-Equal '200|False|Department|0' "$($r.Status)|$($r.Body.applied)|$(@($r.Body.changes).Target -join ',')|$(@($r.Body.warnings).Count)"
+    Assert-Equal 0 @((Invoke-TApi GET mappings).Body.changes).Count '確かめるだけでは書かない'
+    $r = Invoke-TApi POST schema-import @{ source = 'file'; json = $json; fileName = 'edited.json'; apply = $true }
+    Assert-Equal '200|True' "$($r.Status)|$($r.Body.applied)"
+    $m = (Invoke-TApi GET mappings).Body
+    Assert-Equal 'Department|Join("-", [department], [title])' "$(@($m.changes).Target -join ',')|$(($m.rows | Where-Object target -eq 'Department').expression)"
+    $e = (Invoke-TApi GET schema-export -Query @{ which = 'proposed' }).Body
+    Assert-True ($e.fileName -like 'schema-proposed-*.json' -and $e.json -like '*[title]*') $e.fileName
+    Assert-Equal 400 (Invoke-TApi GET schema-export -Query @{ which = 'C:\Windows\win.ini' }).Status
+    Assert-Equal 400 (Invoke-TApi POST schema-import @{ source = 'C:\x.json'; apply = $true }).Status
+    Assert-Equal 'POST pause' (Get-TCalls) 'Graph には書き込まない'
+}
+Test-It 'ステージング中にジョブのスキーマが変わったら知らせ、取り込める' {
+    Reset-TGraph (New-TSchema)
+    $w = Join-Path $tmp 'ws-web-portal'
+    $script:WebShared = InModule { param($w, $s) New-CssWebShared -WorkspacePath $w -AdSnapshotPath $s } $w, $snapPath
+    $null = Invoke-TApi POST control @{ action = 'start' }
+    Assert-True ($null -eq (Invoke-TApi GET mappings).Body.portal) '変わっていなければ知らせない'
+    # ポータルで users の object mapping だけを変えた場合（users は最後の object mapping）
+    InModule { $s = $script:TG.Schema; $i = $s.LastIndexOf('Trim([department])'); $script:TG.Schema = $s.Substring(0, $i) + 'Trim([company])' + $s.Substring($i + 'Trim([department])'.Length) }
+    $script:WebShared.LiveModel = $null
+    $m = (Invoke-TApi GET mappings).Body
+    Assert-Equal 'False|Department' "$($m.portal.proposedEdited)|$(@($m.portal.changes).Target -join ',')"
+    Assert-True ((@($m.portal.warnings) -join ' ') -like '*Coalesce*') '片方の object mapping だけ変わったことを警告する'
+    $r = Invoke-TApi POST schema-import @{ source = 'job'; apply = $true }
+    Assert-Equal '200|True' "$($r.Status)|$($r.Body.applied)"
+    $script:WebShared.LiveModel = $null
+    $m = (Invoke-TApi GET mappings).Body
+    Assert-True ($null -eq $m.portal) '取り込んだら知らせない'
+    $row = $m.rows | Where-Object target -eq 'Department'
+    Assert-Equal 'True' "$($row.merged)" '式エディターで「式が 2 つ」と出る'
+    Assert-Equal 'POST pause' (Get-TCalls) 'Graph には書き込まない'
+}
+#endregion
+
+#region 表示の言語
+Start-TGroup '表示の言語'
+Test-It '言語の指定を ja か en にする。環境変数で既定を決める' {
+    InModule {
+        Assert-Equal 'ja|ja|en|en|' "$(Resolve-CssLanguage 'ja')|$(Resolve-CssLanguage 'ja-JP')|$(Resolve-CssLanguage 'EN')|$(Resolve-CssLanguage 'en-US')|$(Resolve-CssLanguage 'fr')"
+        $saved = $env:CSS_LANGUAGE
+        try { $env:CSS_LANGUAGE = 'en'; Assert-Equal 'en' (Get-CssDefaultLanguage) } finally { $env:CSS_LANGUAGE = $saved }
+    }
+}
+Test-It 'Get-CssText は今の言語の文言を返す。英語がなければ日本語' {
+    Assert-Equal 'ja' (Get-CssLanguage)
+    try {
+        Set-CssLanguage en
+        Assert-Equal 'Signed in|日本語だけ|' (InModule { "$(Get-CssText 'サインインしました' 'Signed in')|$(Get-CssText '日本語だけ')|$(Get-CssText '' '')" })
+        Set-CssLanguage ja
+        Assert-Equal 'サインインしました' (InModule { Get-CssText 'サインインしました' 'Signed in' })
+    }
+    finally { Set-CssLanguage ja }
+}
+Test-It '言語の関数は Windows PowerShell 5.1 でも読み込める' {
+    $ps51 = Get-Command powershell.exe -ErrorAction SilentlyContinue
+    if (-not $ps51) { Write-Host '      （powershell.exe がないので飛ばします）'; return }
+    $i18n = Join-Path $root 'src/CloudSyncStaging/Private/I18n.ps1'
+    $out = & $ps51.Source -NoProfile -NonInteractive -Command "`$ErrorActionPreference='Stop'; `$env:CSS_LANGUAGE='en'; . '$i18n'; Get-CssText 'はい' 'Yes'" 2>&1
+    Assert-Equal 'Yes' "$out"
+}
+#endregion
+
+#region サインイン
+Start-TGroup 'サインイン'
+Test-It 'PKCE のチャレンジは検証子の SHA-256（RFC 7636 の例）' {
+    InModule {
+        $p = New-CssPkce -Verifier 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'
+        Assert-Equal 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM' $p.Challenge
+        Assert-True ($p.State.Length -ge 16) 'state は推測できない長さ'
+        Assert-True ((New-CssPkce).Verifier -ne (New-CssPkce).Verifier) '検証子は毎回変わる'
+    }
+}
+Test-It 'サインインの URL は S256 とループバックのリダイレクトを送る' {
+    InModule {
+        $p = New-CssPkce -Verifier 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'
+        $u = New-CssAuthorizeUrl -LoginEndpoint 'https://login.microsoftonline.com' -TenantId 'contoso.onmicrosoft.com' -ClientId 'abc' -ScopeText 'https://graph.microsoft.com/User.Read.All offline_access' -RedirectUri 'http://localhost:1234' -Pkce $p
+        Assert-True ($u.StartsWith('https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/authorize?client_id=abc&response_type=code&')) $u
+        Assert-True ($u -like '*redirect_uri=http%3A%2F%2Flocalhost%3A1234&*') 'リダイレクト URI'
+        Assert-True ($u -like '*code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256*') 'チャレンジ'
+        Assert-True ($u -like '*scope=https%3A%2F%2Fgraph.microsoft.com%2FUser.Read.All%20offline_access&*') 'スコープ'
+    }
+}
+Test-It '応答の state が違う、エラーが返ったときは受け付けない' {
+    InModule {
+        $q = [System.Web.HttpUtility]::ParseQueryString('code=c1&state=s1')
+        Assert-Equal 'c1' (Resolve-CssAuthResponse -Query $q -ExpectedState 's1')['code']
+        Assert-Throws { Resolve-CssAuthResponse -Query $q -ExpectedState 'S1' } '*state*'
+        $e = [System.Web.HttpUtility]::ParseQueryString('error=access_denied&error_description=AADSTS65004%3A+User+declined&state=s1')
+        Assert-Throws { Resolve-CssAuthResponse -Query $e -ExpectedState 's1' } '*access_denied AADSTS65004*'
+    }
+}
+Test-It 'ループバックで、ブラウザーが戻ってきたクエリを受け取る（クエリのない要求は 404）' {
+    $auth = Join-Path $root 'src/CloudSyncStaging/Private/Auth.ps1'
+    $port = InModule { Get-CssLoopbackPort }
+    $job = Start-ThreadJob -ArgumentList $auth, $port -ScriptBlock { param($auth, $port) . $auth; $q = Wait-CssLoopbackRedirect -Port $port -TimeoutSec 20; "$($q['code'])|$($q['state'])" }
+    try {
+        $deadline = (Get-Date).AddSeconds(10); $first = $null
+        while (-not $first -and (Get-Date) -lt $deadline) {
+            try { $first = Invoke-WebRequest "http://localhost:$port/favicon.ico" -SkipHttpErrorCheck -TimeoutSec 5 } catch { Start-Sleep -Milliseconds 200 }
+        }
+        Assert-Equal '404' "$($first.StatusCode)" 'クエリのない要求'
+        $r = Invoke-WebRequest "http://localhost:$port/?code=abc&state=xyz" -TimeoutSec 5
+        Assert-True ($r.Content -like '*CloudSyncStaging*') '終わったことを知らせる画面'
+        Assert-Equal 'no-store' "$($r.Headers['Cache-Control'])"
+        Assert-Equal 'abc|xyz' (Receive-Job $job -Wait -AutoRemoveJob)
+        $job = $null
+    }
+    finally { if ($job) { $job | Stop-Job -ErrorAction SilentlyContinue; $job | Remove-Job -Force -ErrorAction SilentlyContinue } }
+}
+Test-It '準備のスクリプトは構文が通り、サインインの関数を CloudSyncStaging と共有する' {
+    $tool = Join-Path $root 'tools/Register-CssApp.ps1'
+    $e = $null; $ast = [System.Management.Automation.Language.Parser]::ParseFile($tool, [ref]$null, [ref]$e)
+    Assert-Equal '0' "$($e.Count)"
+    $text = Get-Content -Raw $tool
+    Assert-True ($text -like '*src/CloudSyncStaging/Private/Auth.ps1*') 'Auth.ps1 を読み込む'
+    Assert-True ($text -notlike '*Connect-MgGraph*') 'Microsoft Graph PowerShell のモジュールに頼らない'
+}
 #endregion
 
 #region Windows PowerShell 5.1
@@ -739,6 +1020,9 @@ Test-It 'スナップショットの書き出しツールは 5.1 で構文が通
     Assert-Equal '0' "$out"
 }
 #endregion
+
+# 追加のテスト（tests/Run-Tests.*.ps1）。ここまでの関数（Start-TGroup、Test-It、InModule、Assert-*）と $root、$tmp を使える
+foreach ($extra in Get-ChildItem -Path $PSScriptRoot -Filter 'Run-Tests.*.ps1' | Sort-Object Name) { . $extra.FullName }
 
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "`n合格 $($script:Passed) 件、失敗 $($script:Failed.Count) 件"

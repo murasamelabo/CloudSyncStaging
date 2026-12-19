@@ -5,6 +5,7 @@
 //   - Graph には書き込まない。ステージング開始は一時停止を省き、式は作業フォルダーの schema-proposed.json に保存するだけ。反映と取り消しはダイアログを開いて閉じるだけ
 //   - 環境変数: SKIP_CHECK=1 で式の確認を省く。RESUME=1 で保存までの手順を飛ばす（ステージング中の作業フォルダーで続きから撮る）
 //   - サンプルのユーザーは cs-user01（demo/New-CssDemoAdData.ps1 で作るユーザー）
+//   - 環境変数 CSS_SHOT_LANG=en で、画面を英語にして撮る（既定は ja。ブラウザーに保存する表示の言語を、撮る前に設定する）
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,6 +13,7 @@ import path from 'node:path';
 const [, , URL_, OUT] = process.argv;
 const EDGE = process.env.EDGE_PATH || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const DPORT = 9334, W = 1280, H = 800;
+const SHOT_LANG = process.env.CSS_SHOT_LANG === 'en' ? 'en' : 'ja';
 fs.mkdirSync(OUT, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${DPORT}`, `--user-data-dir=${path.join(OUT, 'profile')}`,
@@ -64,6 +66,7 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 2, mobile: false });
   // スクロールバーは幅を取らないようにする（撮る範囲がずれないように）
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `addEventListener('DOMContentLoaded', () => { const st = document.createElement('style'); st.textContent = 'html { scrollbar-width: none; }'; document.head.appendChild(st); });` });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('css-lang', '${SHOT_LANG}'); } catch {}` });
   await send('Page.navigate', { url: URL_ });
   await waitFor(`document.readyState === 'complete' && document.querySelector('#job-state') && !document.querySelector('#job-state').textContent.includes('…')`, 30);
   await waitFor(`document.querySelectorAll('#map-items .mi').length > 10`, 60);
@@ -80,7 +83,7 @@ try {
   await waitFor(`!!document.querySelector('dialog[open] #dlg-ok')`, 30); await sleep(800);
   await shot('02-start-dialog.png', 'dialog[open]', 0);
   await click('#dlg-ok');
-  await waitFor(`document.querySelector('#staging').textContent.includes('ステージング中') && !document.querySelector('dialog[open]')`, 120);
+  await waitFor(`fetch('/api/status', { headers: ${tokenHdr} }).then(r => r.json()).then(s => !!s.staging && s.staging.status === 'Staging' && !document.querySelector('dialog[open]'))`, 120);
   await waitFor(evalDone, 90);
   await sleep(2500);
   await shot('03-staging.png');

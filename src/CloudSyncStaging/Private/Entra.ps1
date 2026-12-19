@@ -77,17 +77,17 @@ function Get-CssEntraUserIndex {
         if ($u.userPrincipalName) { $byUpn[$u.userPrincipalName.ToLowerInvariant()] = $u }
     }
     if ($Mode -eq 'All') {
-        foreach ($u in (Invoke-CssGraphPagedGet -Path "/v1.0/users?`$select=$select&`$top=999" -What 'Entra のユーザーの取得')) { & $add $u }
+        foreach ($u in (Invoke-CssGraphPagedGet -Path "/v1.0/users?`$select=$select&`$top=999" -What (Get-CssText 'Entra のユーザーの取得' 'Getting Entra users'))) { & $add $u }
     }
     else {
         foreach ($a in $anchorList) {
             $q = [uri]::EscapeDataString("onPremisesImmutableId eq '$($a -replace "'", "''")'")
-            foreach ($u in (Invoke-CssGraphPagedGet -Path "/v1.0/users?`$filter=$q&`$select=$select" -What 'Entra のユーザーの取得')) { & $add $u }
+            foreach ($u in (Invoke-CssGraphPagedGet -Path "/v1.0/users?`$filter=$q&`$select=$select" -What (Get-CssText 'Entra のユーザーの取得' 'Getting Entra users'))) { & $add $u }
         }
         foreach ($n in $upnList) {
             if ($byUpn.ContainsKey($n.ToLowerInvariant())) { continue }
             $q = [uri]::EscapeDataString("userPrincipalName eq '$($n -replace "'", "''")'")
-            foreach ($u in (Invoke-CssGraphPagedGet -Path "/v1.0/users?`$filter=$q&`$select=$select" -What 'Entra のユーザーの取得')) { & $add $u }
+            foreach ($u in (Invoke-CssGraphPagedGet -Path "/v1.0/users?`$filter=$q&`$select=$select" -What (Get-CssText 'Entra のユーザーの取得' 'Getting Entra users'))) { & $add $u }
         }
     }
     [pscustomobject]@{ ByAnchor = $byAnchor; ByUpn = $byUpn; Mode = $Mode }

@@ -282,13 +282,52 @@ Synchronization.Read.All、Application.Read.All、Synchronization.ReadWrite.All�
 - 停止したままにすると、その間の AD の変更（ルールと関係ないものも）は Entra に流れない。
   停止からの経過時間を画面に出すという設計（CLAUDE.md）は、この点からも要る
 
+### 2026-12-18 検証テナント Zava（評価できない式、並列化、ポータルでの編集）
+
+**7. IIF の空の引数: 2 番目でも 3 番目でも受け付けない。目印の文字列に置き換えれば評価できる**
+
+| 式 | 入力 | 結果 |
+| --- | --- | --- |
+| 既定の LastPasswordChangeTimestamp（`IIF(IsPresent([pwdLastSet]), FormatDateTime(…), )`） | pwdLastSet あり | `ExpressionInvalid: A required parameter is missing. Position 0, value: 'IIF'` |
+| `IIF(IsPresent([x]), , "b")` | x あり | 同じエラー |
+| `Join(",", "a", )` | なし | `a`（Join の空の引数は受け付ける） |
+| LastPasswordChangeTimestamp の最後の引数を `"__CSS_NO_VALUE__"` にしたもの | pwdLastSet あり | `20251218104000.0Z` |
+| 同じ | pwdLastSet なし | `__CSS_NO_VALUE__` |
+
+ツールは、IIF の空の引数を目印の文字列にして送り、結果が目印なら値なしとして扱う。目印がほかの値とつながった結果（Join の中の IIF など）は評価できないとする。
+
+**8. テンプレートのスキーマにない属性: 入力に渡せば評価できる**
+
+`[csCustomAttr1]`、`Join("|", [csCustomAttr1], "x")`、`Trim([extension_0123456789abcdef0123456789abcdef_costCenter])`、
+`ToUpper([msDS-cloudExtensionAttribute1])`、`Join("|", [cs-Custom-Attr], "x")` は、どれも入力に渡した値で評価できた。
+値を渡さなければ IsPresent は偽になる。ジョブ側だけにある属性（ディレクトリ拡張など）を参照する式も、テンプレートのエンドポイントで評価できる。
+なお、関数名は `ToUpper`（`Upper` は `The name of the function was not recognized`）。
+
+**9. 並列化: ユーザー 1 人のすべてのマッピング（API 61 回）で、1 本 112.1 秒、4 本 24.9 秒、8 本 10.5 秒**
+
+キャッシュなしで `Test-CssUser -AllMappings` を `-ThrottleLimit` 1、4、8 で実行した。結果はどれも同じで、429 は出なかった。
+呼び出し 1 回あたりの時間（呼び出しごとの時間の合計を回数で割ったもの）は、1 本で 1.8 秒、4 本で 1.5 秒、8 本で 1.1 秒。
+並列にしても 1 回ごとの時間は延びなかった。
+
+**10. ポータルでの編集: users と inetOrgPersons の両方が同じ式に変わる**
+
+ジョブを一時停止したまま、ポータルの属性マッピング（「ユーザーまたは InetOrgPersons」の一覧）で Department の式を
+`Join(" ", Trim([department]), "(portal)")` に変えて保存した。スキーマを GET すると、users と inetOrgPersons の Department がどちらもこの式になり、
+contacts は変わらなかった。ジョブは停止のままだった。
+
+- 保存したスキーマでは、directories の AD の属性の一覧も増えていた（user の属性が 146 件から 389 件）。ポータルが属性マッピングを開いたときに、
+  AD の属性を取り直すとみられる。式やスコープの変更ではない
+- ツールの式エディターは、この変更を「ジョブのスキーマがステージング開始の後に変わった」として出し、取り込めた。
+  その後、取り消し（再開しない）で退避したスキーマを PUT し、元に戻した
+
 ### ツールの設計への反映
 
 - parseExpression は `templates/AD2AADProvisioning/schema/parseExpression` を使う。ジョブ用は使わない
 - サービスプリンシパルは `applicationTemplateId` で探す
 - 要求する委任スコープは Synchronization.ReadWrite.All、Application.Read.All、User.Read.All
 - `%DomainFQDN%`、`%DomainNetBios%` はローカルで置き換えてから送る
-- 呼び出し回数が多いので、キャッシュと並列度の制御（429 が出たら待つ）を入れる
+- 呼び出し回数が多いので、キャッシュと並列度の制御（429 が出たら待つ）を入れる（`-ThrottleLimit`、既定 4）
+- IIF の空の引数は目印の文字列に置き換えて送り、結果が目印なら値なしとする
 - ユーザーのマッピングを変えるときは、ターゲットが User の object mapping（users と inetOrgPersons）すべてを同じ式にする。
   式エディターでは 1 つのマッピングとして見せる
 - 変更後のスキーマを JSON で読み込んだとき、users と inetOrgPersons で式が違えば警告する。

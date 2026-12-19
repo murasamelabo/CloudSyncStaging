@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="__CSS_LANG__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -13,37 +13,38 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="brand" data-icon="git-compare">Cloud Sync ステージング</div>
+  <div class="brand" data-icon="git-compare" data-en="Cloud Sync Staging">Cloud Sync ステージング</div>
   <div class="cfg" id="cfg"></div>
   <div class="spacer"></div>
   <div class="src" id="src"></div>
-  <button class="btn on-dark icon" id="btn-mode" title="表示の色" aria-label="表示の色" data-icon="device-desktop"></button>
-  <button class="btn on-dark small" id="btn-exit" title="Web UI のサーバーを止めます" data-icon="sign-out">終了</button>
+  <button class="btn on-dark small" id="btn-lang" lang="en" title="English で表示" aria-label="English で表示" data-en="日本語" data-en-title="日本語で表示" data-en-aria-label="日本語で表示">English</button>
+  <button class="btn on-dark icon" id="btn-mode" title="表示の色" aria-label="表示の色" data-en-title="Color mode" data-en-aria-label="Color mode" data-icon="device-desktop"></button>
+  <button class="btn on-dark small" id="btn-exit" title="Web UI のサーバーを止めます" data-en-title="Stops the Web UI server" data-icon="sign-out" data-en="Quit">終了</button>
 </header>
 
-<section class="control" id="control" aria-label="同期の制御">
+<section class="control" id="control" aria-label="同期の制御" data-en-aria-label="Sync control">
   <div class="ctl-status">
-    <div class="ctl-item"><div class="lbl">同期ジョブ</div><div class="val" id="job-state">…</div></div>
-    <div class="ctl-item"><div class="lbl">停止からの経過</div><div class="val" id="paused-for">—</div></div>
-    <div class="ctl-item"><div class="lbl">最後の実行</div><div class="val" id="last-run">—</div></div>
-    <div class="ctl-item"><div class="lbl">隔離</div><div class="val" id="quarantine">—</div></div>
-    <div class="ctl-item"><div class="lbl">ステージング</div><div class="val" id="staging">—</div></div>
+    <div class="ctl-item"><div class="lbl" data-en="Sync job">同期ジョブ</div><div class="val" id="job-state">…</div></div>
+    <div class="ctl-item"><div class="lbl" data-en="Paused for">停止からの経過</div><div class="val" id="paused-for">—</div></div>
+    <div class="ctl-item"><div class="lbl" data-en="Last run">最後の実行</div><div class="val" id="last-run">—</div></div>
+    <div class="ctl-item"><div class="lbl" data-en="Quarantine">隔離</div><div class="val" id="quarantine">—</div></div>
+    <div class="ctl-item"><div class="lbl" data-en="Staging">ステージング</div><div class="val" id="staging">—</div></div>
   </div>
   <div class="ctl-actions">
-    <button class="btn primary" data-action="start" data-icon="sandbox">ステージング開始</button>
-    <button class="btn primary" data-action="publish" data-icon="upload">反映して再開</button>
-    <button class="btn" data-action="undo" data-icon="undo">取り消して再開</button>
+    <button class="btn primary" data-action="start" data-icon="sandbox" data-en="Start staging">ステージング開始</button>
+    <button class="btn primary" data-action="publish" data-icon="upload" data-en="Publish and resume">反映して再開</button>
+    <button class="btn" data-action="undo" data-icon="undo" data-en="Undo and resume">取り消して再開</button>
     <span class="sep"></span>
-    <button class="btn" data-action="pause" data-icon="pause">一時停止</button>
-    <button class="btn" data-action="resume" data-icon="play">再開</button>
-    <button class="btn ghost icon" id="btn-refresh" title="状態を読み直す" aria-label="状態を読み直す" data-icon="sync"></button>
+    <button class="btn" data-action="pause" data-icon="pause" data-en="Pause">一時停止</button>
+    <button class="btn" data-action="resume" data-icon="play" data-en="Resume">再開</button>
+    <button class="btn ghost icon" id="btn-refresh" title="状態を読み直す" aria-label="状態を読み直す" data-en-title="Reload status" data-en-aria-label="Reload status" data-icon="sync"></button>
   </div>
 </section>
 
 <nav class="tabs" role="tablist">
-  <button class="tab on" data-tab="editor" role="tab" data-icon="code">式エディター</button>
-  <button class="tab" data-tab="unit" role="tab" data-icon="person">単体テスト</button>
-  <button class="tab" data-tab="run" role="tab" data-icon="people">全体実行</button>
+  <button class="tab on" data-tab="editor" role="tab" data-icon="code" data-en="Expression editor">式エディター</button>
+  <button class="tab" data-tab="unit" role="tab" data-icon="person" data-en="Single-user test">単体テスト</button>
+  <button class="tab" data-tab="run" role="tab" data-icon="people" data-en="Full run">全体実行</button>
 </nav>
 
 <main>
@@ -52,8 +53,8 @@
     <div class="editor">
       <aside class="card map-list">
         <div class="ml-head">
-          <input type="search" id="map-q" placeholder="属性名や式で絞り込む">
-          <label class="check"><input type="checkbox" id="map-changed">変更したものだけ</label>
+          <input type="search" id="map-q" placeholder="属性名や式で絞り込む" data-en-placeholder="Filter by attribute or expression">
+          <label class="check" data-en="Changed only"><input type="checkbox" id="map-changed">変更したものだけ</label>
           <span class="muted small" id="map-count"></span>
         </div>
         <div class="ml-items" id="map-items"></div>
@@ -67,21 +68,21 @@
         </div>
         <div class="card-body ed-body">
           <div class="field">
-            <div class="flabel">変更前の式（ステージング開始時）</div>
+            <div class="flabel" data-en="Before: expression when staging started">変更前の式（ステージング開始時）</div>
             <div class="expr" id="ed-before"></div>
           </div>
           <div class="field">
-            <div class="flabel"><label for="ed-expr">式</label><span class="dirty" id="ed-dirty"></span><span class="spacer"></span><button type="button" class="btn small bld-toggle" id="ed-bld-toggle" aria-expanded="false" aria-controls="ed-builder" data-icon="tools">式ビルダー</button></div>
+            <div class="flabel"><label for="ed-expr" data-en="Expression">式</label><span class="dirty" id="ed-dirty"></span><span class="spacer"></span><button type="button" class="btn small bld-toggle" id="ed-bld-toggle" aria-expanded="false" aria-controls="ed-builder" data-icon="tools" data-en="Expression builder">式ビルダー</button></div>
             <textarea id="ed-expr" rows="3" spellcheck="false" autocomplete="off"></textarea>
             <div class="ed-actions">
-              <button class="btn primary" id="ed-save">変更後のルールに保存</button>
-              <button class="btn" id="ed-revert">変更前に戻す</button>
-              <span class="muted small" id="ed-save-note">users と inetOrgPersons の両方の object mapping に同じ式を入れます</span>
+              <button class="btn primary" id="ed-save" data-en="Save to proposed rules">変更後のルールに保存</button>
+              <button class="btn" id="ed-revert" data-en="Revert">変更前に戻す</button>
+              <span class="muted small" id="ed-save-note" data-en="Saves to the workspace folder (doesn't write to the sync job). Puts the same expression in both the AD user and inetOrgPerson mappings">作業フォルダーに保存します（同期ジョブには書き込みません）。AD の user と inetOrgPerson の両方のマッピングに同じ式を入れます</span>
             </div>
             <div class="builder" id="ed-builder" hidden></div>
           </div>
           <div class="field">
-            <div class="flabel">サンプルのユーザー</div>
+            <div class="flabel" data-en="Sample user">サンプルのユーザー</div>
             <div class="sample-row"><div class="picker-host" id="ed-picker"></div><span id="ed-scope" class="scope-row"></span></div>
           </div>
           <div class="result" id="ed-result"></div>
@@ -94,15 +95,15 @@
   <section class="pane" id="pane-unit" hidden>
     <div class="card">
       <div class="card-head">
-        <h2>単体テスト</h2>
-        <span class="muted small">ユーザー 1 人について、スコープ、紐付け、属性ごとの変更前後を調べます</span>
+        <h2 data-en="Single-user test">単体テスト</h2>
+        <span class="muted small" data-en="Checks the scope, matching, and before and after values of each attribute for one user">ユーザー 1 人について、スコープ、紐付け、属性ごとの変更前後を調べます</span>
       </div>
       <div class="card-body">
         <div class="toolbar">
           <div class="picker-host" id="unit-picker"></div>
-          <input type="text" id="unit-attrs" placeholder="評価する属性を足す（例: Department）" style="width:260px" spellcheck="false">
-          <label class="check"><input type="checkbox" id="unit-all">すべてのマッピングを評価する</label>
-          <button class="btn primary" id="unit-run" data-icon="play">評価する</button>
+          <input type="text" id="unit-attrs" placeholder="評価する属性を足す（例: Department）" data-en-placeholder="Add attributes (e.g. Department)" style="width:260px" spellcheck="false">
+          <label class="check" data-en="Evaluate all mappings"><input type="checkbox" id="unit-all">すべてのマッピングを評価する</label>
+          <button class="btn primary" id="unit-run" data-icon="play" data-en="Evaluate">評価する</button>
           <span class="muted small" id="unit-prog"></span>
         </div>
       </div>
@@ -113,11 +114,11 @@
   <section class="pane" id="pane-run" hidden>
     <div class="card">
       <div class="card-head">
-        <h2>全体実行</h2>
-        <span class="muted small">スコープに入りうる全員を評価し、差分のレポート（HTML、JSON、CSV）を作ります</span>
+        <h2 data-en="Full run">全体実行</h2>
+        <span class="muted small" data-en="Evaluates everyone who could be in scope and creates a diff report (HTML, JSON, CSV)">スコープに入りうる全員を評価し、差分のレポート（HTML、JSON、CSV）を作ります</span>
         <div class="spacer"></div>
-        <label class="check"><input type="checkbox" id="run-all">すべてのマッピングを評価する</label>
-        <button class="btn primary" id="run-start" data-icon="play">全体実行</button>
+        <label class="check" data-en="Evaluate all mappings"><input type="checkbox" id="run-all">すべてのマッピングを評価する</label>
+        <button class="btn primary" id="run-start" data-icon="play" data-en="Start full run">全体実行</button>
       </div>
       <div class="card-body" id="run-progress" hidden></div>
       <div id="run-result"></div>
