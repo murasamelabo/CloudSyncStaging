@@ -135,8 +135,25 @@ function Invoke-CssDiff {
         By default, the result (JSON, CSV, and the HTML report) contains only the attribute rows whose values change and the users to list.
         Attribute rows that do not change (and whose values in Entra do not change either) and users with no change are only counted. Use -IncludeUnchanged to include them.
         The output goes to reports in the workspace folder by default. Returns the result (Summary, Users, JsonPath, CsvPath).
+        結果には、変更後のスキーマでのスコープと上限の点検（Checks。Test-CssSyncScope と同じ項目のうち、読んだユーザーからわかるもの）も入れる。
+        The result also contains the scope and limits checks for the after schema (Checks: the items of Test-CssSyncScope that the users read can show).
+    .PARAMETER Migration
+        移行前の突き合わせ。ステージングを始めずに、同期ジョブの今のスキーマのすべてのマッピングで評価し、
+        Entra の今の値（Connect Sync が書いた値）と比べる。移行ツールが作った、まだ有効にしていない構成で使うことを想定している
+        （無効の構成のジョブでは、まだ試していない）。Entra のユーザーは全員を読み、次も調べる。
+        - Entra で同期しているユーザー（onPremisesSyncEnabled）のうち、このスキーマでは同期の対象にならない人（スコープ外、読んだ AD にいない）
+        - このスキーマのマッピングにない属性で、Entra に値があるもの（Cloud Sync に移ると、その値は更新されない）
+        ステージング中なら、退避したスキーマと変更後のスキーマを使う。-BeforeSchemaPath か -AfterSchemaPath の片方だけなら、両方に使う。
+        Pre-migration comparison. Without starting staging, evaluates all mappings of the sync job's current schema and compares the results with
+        the current values in Entra (the values Connect Sync wrote). It's meant for a configuration that the migration tool created and that isn't enabled yet
+        (it hasn't been tried on the job of a disabled configuration yet). All Entra users are read, and these are checked too:
+        - Users synced to Entra (onPremisesSyncEnabled) that this schema doesn't sync (out of scope, or not in the AD that was read)
+        - Attributes that no mapping in this schema writes but that have values in Entra (after the move to Cloud Sync, those values are no longer updated)
+        During staging, the saved schema and the after schema are used. If only one of -BeforeSchemaPath and -AfterSchemaPath is given, it is used for both.
     .EXAMPLE
         Invoke-CssDiff
+    .EXAMPLE
+        Invoke-CssDiff -Migration
     .EXAMPLE
         Invoke-CssDiff -BeforeSchemaPath .\before.json -AfterSchemaPath .\after.json -AdSnapshotPath .\ad.json -SkipEntra
     #>
@@ -146,14 +163,31 @@ function Invoke-CssDiff {
         [string]$AdSnapshotPath, [string]$Server, [System.Management.Automation.PSCredential]$Credential, [string[]]$SearchBase,
         [string[]]$Target, [switch]$AllMappings, [switch]$SkipEntra,
         [ValidateSet('Auto', 'Filter', 'All')][string]$EntraLookup = 'Auto',
-        [string]$OutputPath, [switch]$IncludeUnchanged, [switch]$IncludeOutOfScope,
+        [string]$OutputPath, [switch]$IncludeUnchanged, [switch]$IncludeOutOfScope, [switch]$Migration,
         [ValidateRange(1, 16)][int]$ThrottleLimit = $script:CssDefaultThrottleLimit
     )
     $started = Get-Date
     $language = $script:CssLanguage
+    if ($Migration) {
+        # 移行前の突き合わせ: すべてのマッピングを評価し、Entra のユーザーは全員を読む
+        if ($SkipEntra) { throw (Get-CssText '移行前の突き合わせ（-Migration）は Entra と比べるので、-SkipEntra とは一緒に使えません' 'The pre-migration comparison (-Migration) compares with Entra, so it can''t be used with -SkipEntra') }
+        if (-not $script:CssConnection) { throw (Get-CssText '移行前の突き合わせ（-Migration）には、Connect-CssGraph でのサインインが要ります' 'The pre-migration comparison (-Migration) needs a sign-in with Connect-CssGraph') }
+        $AllMappings = [switch]$true
+        $EntraLookup = 'All'
+        if (-not $BeforeSchemaPath -and -not $AfterSchemaPath) {
+            $state = Get-CssStagingStateFile $WorkspacePath
+            if (-not ($state -and $state.Status -eq 'Staging' -and $state.JobId -eq $script:CssConnection.JobId)) {
+                $live = Save-CssSchemaFile -WorkspacePath $WorkspacePath -Label 'live'
+                $BeforeSchemaPath = $live
+                $AfterSchemaPath = $live
+            }
+        }
+        elseif (-not $BeforeSchemaPath) { $BeforeSchemaPath = $AfterSchemaPath }
+        elseif (-not $AfterSchemaPath) { $AfterSchemaPath = $BeforeSchemaPath }
+    }
     $ctx = Initialize-CssDiffContext -BeforeSchemaPath $BeforeSchemaPath -AfterSchemaPath $AfterSchemaPath -WorkspacePath $WorkspacePath `
         -AdSnapshotPath $AdSnapshotPath -Server $Server -Credential $Credential -Target $Target -AllMappings:$AllMappings
-    if ($ctx.Changes.Count -eq 0) { Write-Warning (Get-CssText '変更前と変更後で、マッピングとスコープの設定が同じです' 'The mappings and scope settings are the same before and after the change') }
+    if ($ctx.Changes.Count -eq 0 -and -not $Migration) { Write-Warning (Get-CssText '変更前と変更後で、マッピングとスコープの設定が同じです' 'The mappings and scope settings are the same before and after the change') }
 
     # AD
     $objects = if ($ctx.Snapshot) { $ctx.Snapshot.Objects }
@@ -179,6 +213,9 @@ function Invoke-CssDiff {
         $scoped.Add($s)
         if ($b.InScope -ne $false -or $a.InScope -ne $false) { $relevant.Add($s) }
     }
+    # スコープと上限の点検（変更後のスキーマ。読んだユーザーからわかる項目だけ）
+    $checks = @(Get-CssScopeCheck -Model $ctx.After -Scoped $scoped)
+    Write-CssCheck @($checks | Where-Object { $_.Level -in 'Error', 'Warning' })
 
     # Entra
     $index = $null
@@ -194,6 +231,11 @@ function Invoke-CssDiff {
         $index = Get-CssEntraUserIndex -Anchors $anchors -UserPrincipalNames $upns -Mode $EntraLookup
         Write-Host (Get-CssText "Entra のユーザーを読みました（$($index.Mode)、ソースアンカーで $($index.ByAnchor.Count) 件）" "Read Entra users ($($index.Mode), $($index.ByAnchor.Count) by source anchor)")
     }
+    $migrationResult = $null
+    if ($Migration) {
+        Update-CssProgress @{ Phase = (Get-CssText 'Entra の同期ユーザーと突き合わせています' 'Comparing with the users synced to Entra') }
+        $migrationResult = Get-CssMigrationCheck -Model $ctx.After -Scoped $scoped -EntraIndex $index
+    }
 
     # 評価
     $workspace = Resolve-CssWorkspace $WorkspacePath
@@ -206,6 +248,8 @@ function Invoke-CssDiff {
     $attrCounts = [ordered]@{}
     foreach ($t in $ctx.Targets) { $attrCounts[$t] = [pscustomobject]@{ Target = $t; Changed = 0; New = 0; EntraChange = 0; Errors = 0 } }
     $i = 0
+    $entraDiffUsers = 0   # Entra の今の値と違う属性があるユーザーの数（移行前の突き合わせで出す）
+    $joinCounts = [ordered]@{ SourceAnchor = 0; UpnCandidate = 0; None = 0 }   # スコープに入るユーザーの紐付け（移行前の突き合わせで出す）
     $activity = Get-CssText '差分の評価' 'Evaluating the changes'
     $phase = Get-CssText '評価しています' 'Evaluating'
     $unit = Get-CssText '人' 'users'
@@ -226,6 +270,8 @@ function Invoke-CssDiff {
             $u = Invoke-CssUserDiff -AdObject $s.Ad -Before $ctx.Before -After $ctx.After -Targets $ctx.Targets -Domain $ctx.Domain -EntraIndex $index -ScopeBefore $s.Before -ScopeAfter $s.After
             if ($isRelevant) { $counts[$u.Category]++ }
             $kept = [System.Collections.Generic.List[object]]::new()
+            if ($u.EntraChanges.Count) { $entraDiffUsers++ }
+            if ($s.After.InScope -eq $true -and $joinCounts.Contains("$($u.Join)")) { $joinCounts["$($u.Join)"]++ }
             foreach ($row in $u.Attributes) {
                 $ac = $attrCounts[$row.Target]
                 if ($ac) {
@@ -251,6 +297,10 @@ function Invoke-CssDiff {
     }
 
     $attrSummary = @($attrCounts.Values)
+    if ($migrationResult) {
+        $migrationResult | Add-Member -NotePropertyName EntraDiffUsers -NotePropertyValue $entraDiffUsers
+        $migrationResult | Add-Member -NotePropertyName InScopeByJoin -NotePropertyValue ([pscustomobject]$joinCounts)
+    }
     $summary = [pscustomobject]@{
         Users       = $objects.Count
         Categories  = [pscustomobject]$counts
@@ -265,6 +315,8 @@ function Invoke-CssDiff {
     $result = [pscustomobject]@{
         Format        = 'CloudSyncStaging.Diff/1'
         GeneratedAt   = (Get-Date).ToString('o')
+        # Staging（ルールの変更の差分）か Migration（移行前の突き合わせ）
+        Mode          = $(if ($Migration) { 'Migration' } else { 'Staging' })
         # 注記や理由を書いた言語（ja か en）。HTML レポートの表示もこの言語にする
         Language      = $language
         Configuration = if ($script:CssConnection) { $script:CssConnection.ConfigurationName } else { $null }
@@ -280,6 +332,8 @@ function Invoke-CssDiff {
         Targets       = @($ctx.Targets)
         SchemaChanges = @($ctx.Changes)
         Warnings      = @($ctx.Warnings)
+        Checks        = @($checks)
+        Migration     = $migrationResult
         Summary       = $summary
         Users         = @($users)
     }
@@ -300,6 +354,7 @@ function Invoke-CssDiff {
     Write-Host (Get-CssText "分類: $categoryText" "Categories: $categoryText")
     $summaryText = Get-CssApiSummaryText -ThrottleLimit $ThrottleLimit
     Write-Host (Get-CssText "式の評価: $summaryText。全体 $($summary.ElapsedSec) 秒" "Expression evaluation: $summaryText. Total $($summary.ElapsedSec) s")
+    if ($migrationResult) { Write-CssMigrationSummary -Migration $migrationResult -Attributes $attrSummary }
     Write-Host "HTML: $htmlPath"
     Write-Host "JSON: $jsonPath"
     Write-Host "CSV: $csvPath"

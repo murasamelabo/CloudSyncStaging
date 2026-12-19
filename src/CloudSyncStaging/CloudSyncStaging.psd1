@@ -10,7 +10,7 @@
         'Connect-CssGraph', 'Disconnect-CssGraph', 'Get-CssSyncJobStatus',
         'Save-CssJobSchema', 'Get-CssUserMapping', 'Set-CssUserMapping', 'Compare-CssSchema', 'Import-CssProposedSchema',
         'Get-CssAdUser', 'Export-CssAdSnapshot', 'Get-CssRequiredAdAttribute',
-        'Test-CssUser', 'Invoke-CssDiff', 'Export-CssDiffReport',
+        'Test-CssUser', 'Invoke-CssDiff', 'Export-CssDiffReport', 'Test-CssSyncScope',
         'Start-CssStaging', 'Publish-CssStaging', 'Undo-CssStaging', 'Get-CssStagingState',
         'Suspend-CssSyncJob', 'Resume-CssSyncJob',
         'Start-CssWebUI', 'Set-CssLanguage', 'Get-CssLanguage'

@@ -76,8 +76,11 @@ function Get-CssEntraUserIndex {
         if ($u.onPremisesImmutableId) { $byAnchor[$u.onPremisesImmutableId] = $u }
         if ($u.userPrincipalName) { $byUpn[$u.userPrincipalName.ToLowerInvariant()] = $u }
     }
+    $all = $null
     if ($Mode -eq 'All') {
-        foreach ($u in (Invoke-CssGraphPagedGet -Path "/v1.0/users?`$select=$select&`$top=999" -What (Get-CssText 'Entra のユーザーの取得' 'Getting Entra users'))) { & $add $u }
+        # 全員の一覧も持つ（移行前の突き合わせで、同期しているのにスコープに入らない人を探す）
+        $all = [System.Collections.Generic.List[object]]::new()
+        foreach ($u in (Invoke-CssGraphPagedGet -Path "/v1.0/users?`$select=$select&`$top=999" -What (Get-CssText 'Entra のユーザーの取得' 'Getting Entra users'))) { & $add $u; $all.Add($u) }
     }
     else {
         foreach ($a in $anchorList) {
@@ -90,7 +93,7 @@ function Get-CssEntraUserIndex {
             foreach ($u in (Invoke-CssGraphPagedGet -Path "/v1.0/users?`$filter=$q&`$select=$select" -What (Get-CssText 'Entra のユーザーの取得' 'Getting Entra users'))) { & $add $u }
         }
     }
-    [pscustomobject]@{ ByAnchor = $byAnchor; ByUpn = $byUpn; Mode = $Mode }
+    [pscustomobject]@{ ByAnchor = $byAnchor; ByUpn = $byUpn; Mode = $Mode; All = $(if ($all) { $all.ToArray() } else { $null }) }
 }
 
 function Test-CssValueEqual {

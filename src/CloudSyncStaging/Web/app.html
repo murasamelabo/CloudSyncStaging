@@ -114,12 +114,26 @@
   <section class="pane" id="pane-run" hidden>
     <div class="card">
       <div class="card-head">
+        <h2 data-en="Scope and limits checks">スコープと上限の点検</h2>
+        <span class="muted small" data-en="Checks the scope of the rules you evaluate against Cloud Sync's limits and known limitations. Only reads AD and Entra">評価するルールのスコープを、Cloud Sync の上限と既知の制限に照らして調べます。AD と Entra は読むだけです</span>
+        <div class="spacer"></div>
+        <span class="muted small" id="check-prog"></span>
+        <button class="btn" id="check-start" data-icon="shield-check" data-en="Check">点検する</button>
+      </div>
+      <div class="card-body" id="check-result" hidden></div>
+    </div>
+    <div class="card">
+      <div class="card-head">
         <h2 data-en="Full run">全体実行</h2>
         <span class="muted small" data-en="Evaluates everyone who could be in scope and creates a diff report (HTML, JSON, CSV)">スコープに入りうる全員を評価し、差分のレポート（HTML、JSON、CSV）を作ります</span>
-        <div class="spacer"></div>
-        <label class="check" data-en="Evaluate all mappings"><input type="checkbox" id="run-all">すべてのマッピングを評価する</label>
-        <label class="check" data-en="Include unchanged attributes and users" title="既定では、値の変わる属性と、一覧に出すユーザーだけをレポートに入れます。人数が多いと、レポートが大きくなります" data-en-title="By default, the report contains only the attributes whose values change and the users to list. With many users, the report gets large"><input type="checkbox" id="run-unchanged">変わらない属性とユーザーも入れる</label>
-        <button class="btn primary" id="run-start" data-icon="play" data-en="Start full run">全体実行</button>
+      </div>
+      <div class="card-body">
+        <div class="toolbar">
+          <label class="check" data-en="Evaluate all mappings"><input type="checkbox" id="run-all">すべてのマッピングを評価する</label>
+          <label class="check" data-en="Pre-migration comparison" title="ステージングを始めずに、今のルールのすべてのマッピングで評価し、Entra の今の値（Connect Sync が書いた値）と比べます。Entra で同期しているのにこのルールでは同期の対象にならない人と、マッピングにない属性も調べます" data-en-title="Without starting staging, evaluates all mappings of the current rules and compares the results with the current values in Entra (the values Connect Sync wrote). Also finds users synced to Entra that these rules don't sync, and attributes that no mapping writes"><input type="checkbox" id="run-migration">移行前の突き合わせ</label>
+          <label class="check" data-en="Include unchanged attributes and users" title="既定では、値の変わる属性と、一覧に出すユーザーだけをレポートに入れます。人数が多いと、レポートが大きくなります" data-en-title="By default, the report contains only the attributes whose values change and the users to list. With many users, the report gets large"><input type="checkbox" id="run-unchanged">変わらない属性とユーザーも入れる</label>
+          <button class="btn primary" id="run-start" data-icon="play" data-en="Start full run">全体実行</button>
+        </div>
       </div>
       <div class="card-body" id="run-progress" hidden></div>
       <div id="run-result"></div>

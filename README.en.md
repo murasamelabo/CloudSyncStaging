@@ -7,7 +7,8 @@ before a change to the sync rules (attribute mapping expressions, scope) reaches
 
 While you check, the sync job stays paused. When you finish checking, you publish the change and resume the job (or undo the change and resume).
 
-- Status: the CLI, the HTML report, and the Web UI (including the Expression builder) have been tested end to end in a test tenant. There is also a setup script for the app registration, browser sign-in, and an English display
+- Status: the CLI, the HTML report, and the Web UI (including the Expression builder) have been tested end to end in a test tenant. There is also a setup script for the app registration, browser sign-in, and an English display.
+  It can also check the scope against limits and compare before a migration from Connect Sync ("[Scope and limits checks, pre-migration comparison](#scope-and-limits-checks-pre-migration-comparison)")
 - Scope: users only (groups and contacts are not supported)
 - How to set up a test environment and the demo steps: [demo/README.md](demo/README.md) (Japanese)
 - Blog article (draft): [docs/blog/article.md](docs/blog/article.md) (Japanese). Screenshots and videos for each step are in [docs/blog](docs/blog/README.md) (Japanese)
@@ -127,7 +128,7 @@ Start-CssWebUI -ThrottleLimit 16                                       # Number 
 | Top bar (shared by all tabs) | Sync job status (Active or Paused, Last run, Quarantine), time since the job was paused ("Paused for"; red after 1 hour), and staging status. "Start staging", "Publish and resume", "Undo and resume", "Pause", "Resume" |
 | Expression editor | Mapping list and expression editing. When you stop typing, it shows the result before the change, the result of the expression you are editing, and the current value in Entra side by side for a sample user. Saving puts the expression in both users and inetOrgPersons in the proposed schema (`schema-proposed.json`). The Expression builder lets you build an expression by choosing functions. You can also import and export the proposed schema as JSON |
 | Single-user test | For one user: scope, matching, before and after values of each attribute, and the current value in Entra |
-| Full run | Evaluates everyone who could be in scope, shows progress, and opens the HTML report in the page (it also creates JSON and CSV). Select "Include unchanged attributes and users" to also put unchanged attribute rows and users with no change in the report |
+| Full run | Evaluates everyone who could be in scope, shows progress, and opens the HTML report in the page (it also creates JSON and CSV). Select "Include unchanged attributes and users" to also put unchanged attribute rows and users with no change in the report. Select "Pre-migration comparison" to run the same evaluation as `Invoke-CssDiff -Migration`. "Check" above it checks the scope and limits |
 
 - Publishing and undoing run after you review the change (expressions before and after, OUs, scoping filters) in a confirmation dialog and choose how to resume ("Resume (start)", "Restart from scratch (restart)", "Don't resume (stay paused)").
   The bottom of the dialog shows whether the operation writes to Graph
@@ -275,6 +276,53 @@ The workspace folder contains the tenant's schema and user attribute values. Tak
 - The snapshot contains the users in the scope OUs of the `-SchemaPath` schemas, with the attributes that the expressions and scope refer to. If any of the schemas doesn't filter by OU, the whole domain is read. `-SearchBase` specifies where to read (for example, `-SearchBase 'DC=example,DC=com'`; quote the DN because it contains commas)
 - Export the snapshot again when the proposed rules refer to a new attribute or widen the scope (add an OU, or stop filtering by OU). If you overwrite the same path, the Web UI reads it again from the next evaluation without a restart
 - Attributes missing from the snapshot are evaluated as having no value, with a warning. If the scope has an OU that the snapshot didn't read, users there aren't evaluated, and the tool shows a warning
+
+## Scope and limits checks, pre-migration comparison
+
+Some of Cloud Sync's limits and known limitations don't show in the sync job's status even when you go past them (Learn: [known limitations](https://learn.microsoft.com/entra/identity/hybrid/cloud-sync/how-to-prerequisites#known-limitations) and the [FAQ](https://learn.microsoft.com/entra/identity/hybrid/cloud-sync/reference-cloud-sync-faq)).
+And when you move from Connect Sync, you want to know before the cutover whether the Cloud Sync rules would change the values that are in Entra now.
+The tool checks both by only reading AD and Graph (it writes nothing to the sync job or the schema).
+
+### Scope and limits checks (`Test-CssSyncScope`)
+
+```powershell
+Test-CssSyncScope                                       # The sync job's current schema. AD is read over LDAP
+Test-CssSyncScope -SchemaPath .\staging\schema-proposed.json -AdSnapshotPath .\ad-snapshot.json
+Test-CssSyncScope -Server dc01.contoso.local -CountDomain   # Also counts the users, groups, and contacts in the domain
+```
+
+| Check | What it looks at | Limits and limitations in Learn |
+| --- | --- | --- |
+| Number of scope OUs and groups | The number, and OUs under another scope OU | The scope configuration is limited to 4 MB (about 50 OUs or groups in a standard environment). There's no way to check the size itself |
+| Whether the scope OUs and groups exist in AD | Whether the DNs exist in AD, and whether the OUs and groups have any of the users that were read | If an OU or group is renamed, moved, or deleted, the sync job doesn't notice and stays healthy |
+| Group members | The number of direct members, nested groups, and the users who are members only through those groups | Delta sync with group scoping supports up to 50,000 members. Members of nested groups are not in scope |
+| Number of objects | The number of users in scope. With `-CountDomain`, the number of users, groups, and contacts in the domain | Up to 150,000 objects per domain |
+| inetOrgPerson objects in scope | inetOrgPerson objects in scope | inetOrgPerson objects are not covered by password hash sync |
+
+- With an AD snapshot, only what the users that were read can show is checked (whether the DNs exist in AD, group member counts, and nesting are not checked)
+- The result and report of `Invoke-CssDiff`, and the Web UI's full run, also contain the checks for the proposed schema (the items that the users read can show). Errors and warnings are written to the console too
+- When AD is read over LDAP and a scope OU isn't in AD, the tool shows a warning, skips that OU, and continues
+- In the Web UI, "Check" in "Scope and limits checks" on the Full run tab checks the proposed schema (or the sync job's current schema when you aren't staging)
+
+### Pre-migration comparison (`Invoke-CssDiff -Migration`)
+
+Without starting staging, the tool evaluates all mappings with the rules of the Cloud Sync configuration and compares the results with the current values in Entra (the values Connect Sync wrote).
+It reads all Entra users and also checks the following.
+
+- Users synced to Entra (`onPremisesSyncEnabled`) that these rules don't sync (out of scope, or not in the AD that was read)
+- Whether each user in the scope of these rules matches an Entra user by source anchor, has only the same UPN, or isn't in Entra
+- Attributes that no mapping in these rules writes but that have values in Entra (after the move to Cloud Sync, those values are no longer updated; only attributes that are Graph user properties are checked)
+
+```powershell
+Connect-CssGraph -TenantId <tenant ID> -ClientId <app ID>   # If there's more than one configuration, choose one with -ServicePrincipalId
+Invoke-CssDiff -Migration
+Invoke-CssDiff -Migration -AfterSchemaPath .\schema-edited.json  # Evaluate with a schema file
+```
+
+- During staging, the saved schema and the proposed schema are used. Otherwise, the sync job's current schema is saved to the workspace folder and used
+- The report takes the "pre-migration comparison" form and shows the attributes that differ from the current values in Entra, the users that won't be synced, and the attributes no mapping writes
+- It's meant for a configuration that the migration tool created and that isn't enabled yet. It hasn't been tried on the job of a disabled configuration yet
+- In the Web UI, select "Pre-migration comparison" in the full run, then select "Start full run"
 
 ## Display language
 

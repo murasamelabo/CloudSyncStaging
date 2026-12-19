@@ -570,8 +570,8 @@
 
   // ---- 単体テスト、全体実行（サーバーの専用のランスペースで動く） ----
   async function startJob(kind) {
-    const data = { kind, allMappings: kind === 'user' ? $('#unit-all').checked : $('#run-all').checked };
-    if (kind === 'diff') data.includeUnchanged = $('#run-unchanged').checked;
+    const data = { kind, allMappings: kind === 'user' ? $('#unit-all').checked : kind === 'diff' && $('#run-all').checked };
+    if (kind === 'diff') { data.includeUnchanged = $('#run-unchanged').checked; data.migration = $('#run-migration').checked; }
     if (kind === 'user') {
       if (!S.unitUser) { toast(L('ユーザーを選んでください', 'Select a user'), 'warn'); return; }
       data.identity = S.unitUser.dn;
@@ -591,7 +591,13 @@
       try { S.job = await api('GET', 'job'); } catch (e) { return; }
       renderJob();
       if (S.job.state === 'running') pollJob();
-      else { loadStatus(); if (S.job.state === 'error') toast(S.job.kind === 'diff' ? L('全体実行に失敗しました', 'Full run failed') : L('評価に失敗しました', 'Evaluation failed'), 'error', [S.job.error]); }
+      else {
+        loadStatus();
+        if (S.job.state === 'error') {
+          const title = { diff: L('全体実行に失敗しました', 'Full run failed'), check: L('点検に失敗しました', 'Check failed') }[S.job.kind] || L('評価に失敗しました', 'Evaluation failed');
+          toast(title, 'error', [S.job.error]);
+        }
+      }
     }, 700);
   }
 
@@ -614,9 +620,13 @@
     const j = S.job;
     if (!j || j.state === 'none') return;
     const running = j.state === 'running';
-    $('#unit-run').disabled = running; $('#run-start').disabled = running;
+    $('#unit-run').disabled = running; $('#run-start').disabled = running; $('#check-start').disabled = running;
     $$('.ctl-actions [data-action]').forEach((b) => { if (running) b.disabled = true; });
-    if (j.kind === 'user') {
+    if (j.kind === 'check') {
+      $('#check-prog').innerHTML = running ? `<span class="spinner"></span>&nbsp;${esc((j.progress && j.progress.Phase) || L('点検しています', 'Checking'))}` : '';
+      if (j.state === 'done' && $('#check-result').dataset.id !== j.id) renderCheck(j);
+      else if (j.state === 'error') { const b = $('#check-result'); b.hidden = false; b.innerHTML = `<div class="err">${esc(j.error)}</div>`; }
+    } else if (j.kind === 'user') {
       $('#unit-prog').innerHTML = running ? `<span class="spinner"></span>&nbsp;${esc((j.progress && j.progress.Phase) || L('評価しています', 'Evaluating'))}${attrProgress(j.progress)}` : '';
       if (j.state === 'done') renderUnit(j);
       else if (j.state === 'error') $('#unit-result').innerHTML = `<div class="ur"><div class="err">${esc(j.error)}</div></div>`;
@@ -652,22 +662,45 @@
     }
   }
 
+  // スコープと上限の点検の結果
+  function renderCheck(j) {
+    const r = j.result || {};
+    const box = $('#check-result');
+    box.hidden = false;
+    box.dataset.id = j.id;
+    const n = V.checkCounts(r.checks);
+    const head = L(`${esc(V.fmtTime(j.endedAt))} に点検。${esc(r.schema || '')}、AD のユーザー ${r.users} 人。エラー ${n.error}、警告 ${n.warning}（${n.total} 項目）。${r.sec} 秒`,
+      `Checked ${esc(V.fmtTime(j.endedAt))}: ${esc(r.schema || '')}, ${r.users} AD users. ${n.error} errors and ${n.warning} warnings (${n.total} checks). ${r.sec} s`);
+    const probe = r.probed ? '' : `<div class="muted small" style="margin-bottom:8px">${L('AD のスナップショットから調べました。OU とグループが AD にあるか、グループの入れ子は調べていません（スナップショットを使わずに起動すると調べます）。',
+      "Checked from the AD snapshot. Whether the OUs and groups exist in AD and nested groups were not checked (they are checked when the Web UI is started without a snapshot).")}</div>`;
+    box.innerHTML = `<div class="muted small" style="margin-bottom:8px">${head}</div>${probe}
+      ${(r.warnings || []).length ? `<ul class="warnings" style="margin:0 0 10px">${[].concat(r.warnings).map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+      ${V.checksHtml(r.checks)}`;
+  }
+
   function renderRun(j) {
     const r = j.result;
     $('#run-progress').hidden = true;
     const box = $('#run-result');
     box.dataset.id = j.id;
     const s = r.summary;
+    const m = r.migration;
+    const n = V.checkCounts(r.checks);
+    const notes = [];
+    if (n.error || n.warning) notes.push(L(`スコープと上限の点検: エラー ${n.error}、警告 ${n.warning}（レポートの「スコープと上限の点検」）`, `Scope and limits checks: ${n.error} errors, ${n.warning} warnings (see "Scope and limits checks" in the report)`));
+    if (m) notes.push(L(`移行前の突き合わせ: Entra で同期しているユーザー ${m.entraSynced} 人のうち、このルールで同期の対象になるのは ${m.matched} 人、対象にならないのは ${m.entraOnly} 人。Entra の今の値と違うユーザー ${m.entraDiffUsers} 人。Entra にいない（新しく作られる）ユーザー ${m.newUsers} 人。マッピングにないが Entra に値がある属性 ${m.unmapped} 個`,
+      `Pre-migration comparison: of ${m.entraSynced} users synced to Entra, ${m.matched} are synced by these rules and ${m.entraOnly} are not. ${m.entraDiffUsers} users differ from Entra. ${m.newUsers} users are not in Entra (they would be created). ${m.unmapped} attributes have values in Entra but no mapping`));
     box.innerHTML = `<div class="run-sum">
         <div class="run-links">
-          <span class="muted">${L(`${esc(V.fmtTime(j.endedAt))} に作成。AD のユーザー ${s.Users} 人、ルールの変更 ${r.schemaChanges} 件。評価: API で ${s.Api} 回、保存した結果を使って ${s.CacheHits} 回。${s.ElapsedSec} 秒`,
-            `Created ${esc(V.fmtTime(j.endedAt))}. ${s.Users} AD users, ${r.schemaChanges} rule ${r.schemaChanges === 1 ? 'change' : 'changes'}. Evaluated: ${s.Api} by API, ${s.CacheHits} from saved results. ${s.ElapsedSec} s`)}</span>
+          <span class="muted">${L(`${esc(V.fmtTime(j.endedAt))} に作成。AD のユーザー ${s.Users} 人${m ? '' : `、ルールの変更 ${r.schemaChanges} 件`}。評価: API で ${s.Api} 回、保存した結果を使って ${s.CacheHits} 回。${s.ElapsedSec} 秒`,
+            `Created ${esc(V.fmtTime(j.endedAt))}. ${s.Users} AD users${m ? '' : `, ${r.schemaChanges} rule ${r.schemaChanges === 1 ? 'change' : 'changes'}`}. Evaluated: ${s.Api} by API, ${s.CacheHits} from saved results. ${s.ElapsedSec} s`)}</span>
           <span class="spacer"></span>
           <a href="${esc(r.reportUrl)}" target="_blank" rel="noopener">${V.icon('link-external')}${L('レポートを新しいタブで開く', 'Open the report in a new tab')}</a>
           <a href="${esc(r.reportUrl.replace(/\.html$/, '.json'))}" target="_blank" rel="noopener">${V.icon('download')}JSON</a>
           <a href="${esc(r.reportUrl.replace(/\.html$/, '.csv'))}" target="_blank" rel="noopener">${V.icon('download')}CSV</a>
         </div>
         ${(r.warnings || []).length ? `<ul class="warnings" style="margin-top:8px">${[].concat(r.warnings).map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+        ${notes.map((t) => `<div class="small" style="margin-top:4px">${esc(t)}</div>`).join('')}
         <div class="muted small" style="margin-top:4px">${L('保存先', 'Saved to')}: ${esc(r.htmlPath)}</div>
       </div>
       <iframe class="report-frame" src="${esc(r.reportUrl)}" title="${esc(L('差分のレポート', 'Diff report'))}"></iframe>`;
@@ -737,6 +770,7 @@
     $('#ed-revert').addEventListener('click', revertMapping);
     $('#unit-run').addEventListener('click', () => startJob('user'));
     $('#run-start').addEventListener('click', () => startJob('diff'));
+    $('#check-start').addEventListener('click', () => startJob('check'));
     dlg.addEventListener('cancel', (e) => { if ($('#dlg-ok') && $('#dlg-ok').disabled) e.preventDefault(); });
   }
 
@@ -754,6 +788,7 @@
     try {
       S.job = await api('GET', 'job');
       if (S.job.state === 'running') pollJob();
+      else if (S.job.kind === 'check' && S.job.state === 'done') renderJob();
     } catch { /* なし */ }
     setInterval(tick, 1000);
     setInterval(() => { if (!S.ended && !document.hidden) loadStatus(); }, 15000);

@@ -140,7 +140,7 @@ function Get-CssWebAdObjects {
         $stamp = (Get-Item -LiteralPath $Shared.AdSnapshotPath).LastWriteTimeUtc.Ticks
         if ($Refresh -or -not $c -or $c.Stamp -ne $stamp) {
             $snap = Read-CssAdSnapshot -Path $Shared.AdSnapshotPath
-            $c = [pscustomobject]@{ Stamp = $stamp; Objects = $snap.Objects; Domain = $snap.Domain; Attributes = @($snap.Attributes); ReadAt = Get-Date; Source = 'snapshot' }
+            $c = [pscustomobject]@{ Stamp = $stamp; Objects = $snap.Objects; Domain = $snap.Domain; Attributes = @($snap.Attributes); SearchBase = @($snap.SearchBase); ReadAt = Get-Date; Source = 'snapshot' }
             $Shared.AdCache = $c
         }
         return $c
@@ -461,14 +461,14 @@ function Get-CssWebUser {
 
 #region 単体テストと全体実行（専用のランスペースで動かす）
 function Start-CssWebJob {
-    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][ValidateSet('user', 'diff')][string]$Kind, [string]$Identity, [string[]]$Targets, [switch]$AllMappings, [switch]$IncludeUnchanged)
+    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][ValidateSet('user', 'diff', 'check')][string]$Kind, [string]$Identity, [string[]]$Targets, [switch]$AllMappings, [switch]$IncludeUnchanged, [switch]$Migration)
     $lock = $Shared.ControlLock
     [System.Threading.Monitor]::Enter($lock)
     try {
         $old = $Shared.Job
         if ($old -and $old.State -eq 'running') {
-            $kindJa = if ($old.Kind -eq 'diff') { '全体実行' } else { '単体テスト' }
-            $kindEn = if ($old.Kind -eq 'diff') { 'full run' } else { 'single-user test' }
+            $kindJa = switch ($old.Kind) { 'diff' { '全体実行' } 'check' { 'スコープと上限の点検' } default { '単体テスト' } }
+            $kindEn = switch ($old.Kind) { 'diff' { 'full run' } 'check' { 'scope and limits check' } default { 'single-user test' } }
             throw (Get-CssText "$($kindJa)の途中です。終わってから実行してください" "A $kindEn is in progress. Wait until it finishes, then try again")
         }
         if ($Kind -eq 'user' -and -not $Identity) { throw (Get-CssText 'ユーザーを選んでください' 'Select a user') }
@@ -480,6 +480,7 @@ function Start-CssWebJob {
                 Identity    = $Identity
                 AllMappings = [bool]$AllMappings
                 IncludeUnchanged = [bool]$IncludeUnchanged
+                Migration   = [bool]$Migration
                 Targets     = @($Targets | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^[A-Za-z0-9_.-]+$' })
                 Language    = $script:CssLanguage   # 始めた要求の言語。専用のランスペースでも、この言語で文言を作る
                 StartedAt   = (Get-Date).ToString('o')
@@ -560,11 +561,36 @@ function Invoke-CssWebJobBody {
                 stats    = [ordered]@{ api = $script:CssParseStats.Api; cache = $script:CssParseStats.Cache; local = $script:CssParseStats.Local; apiSec = [math]::Round($script:CssParseStats.ApiMs / 1000, 1); sec = [math]::Round($sw.Elapsed.TotalSeconds, 1); parallel = $common.ThrottleLimit }
             }
         }
-        else {
+        elseif ($Job.Kind -eq 'check') {
+            # スコープと上限の点検（評価する変更後のスキーマ。ステージングしていなければ、ジョブの今のスキーマ）
             Update-CssProgress @{ Phase = (Get-CssText 'スキーマを読んでいます' 'Reading the schema') }
-            $c = Invoke-CssWebCapture { Invoke-CssDiff @common -AllMappings:$Job.AllMappings -IncludeUnchanged:([bool]$Job.IncludeUnchanged) }
+            $models = Get-CssWebModels $Shared
+            $c = Invoke-CssWebCapture {
+                if ($Shared.AdSnapshotPath) {
+                    $ad = Get-CssWebAdObjects -Shared $Shared
+                    $snap = [pscustomobject]@{ Objects = $ad.Objects; SearchBase = @($ad.SearchBase); Domain = $ad.Domain }
+                    Invoke-CssScopeCheck -Model $models.After -Snapshot $snap
+                }
+                else { Invoke-CssScopeCheck -Model $models.After -Server $Shared.Server -Credential $Shared.Credential }
+            }
             $r = $c.Output | Select-Object -Last 1
             $Job.Result = [ordered]@{
+                checks   = @($r.Checks)
+                users    = $r.Users
+                probed   = $r.Probed
+                warnings = @(@($r.Warnings) + @($c.Log | Where-Object Level -eq 'warn' | ForEach-Object Text))
+                schema   = if ($models.Editable) { Get-CssText '変更後のルール' 'the after rules' } else { Get-CssText '同期ジョブの今のルール' 'the sync job''s current rules' }
+                sec      = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+            }
+        }
+        else {
+            Update-CssProgress @{ Phase = (Get-CssText 'スキーマを読んでいます' 'Reading the schema') }
+            $c = Invoke-CssWebCapture { Invoke-CssDiff @common -AllMappings:$Job.AllMappings -IncludeUnchanged:([bool]$Job.IncludeUnchanged) -Migration:([bool]$Job.Migration) }
+            $r = $c.Output | Select-Object -Last 1
+            $Job.Result = [ordered]@{
+                mode          = $r.Mode
+                checks        = @($r.Checks)
+                migration     = if ($r.Migration) { [ordered]@{ entraSynced = $r.Migration.EntraSynced; matched = $r.Migration.Matched; entraOnly = $r.Migration.EntraOnlyCount; unmapped = @($r.Migration.UnmappedAttributes).Count; entraDiffUsers = $r.Migration.EntraDiffUsers; newUsers = $r.Migration.InScopeByJoin.None; upnCandidates = $r.Migration.InScopeByJoin.UpnCandidate } } else { $null }
                 summary       = $r.Summary
                 schemaChanges = @($r.SchemaChanges).Count
                 listed        = @($r.Users).Count
@@ -600,6 +626,7 @@ function Get-CssWebJob {
         identity    = $j.Identity
         allMappings = $j.AllMappings
         includeUnchanged = [bool]$j.IncludeUnchanged
+        migration   = [bool]$j.Migration
         targets     = @($j.Targets)
         startedAt   = $j.StartedAt
         endedAt     = $j.EndedAt
@@ -812,7 +839,7 @@ function Invoke-CssWebApi {
             'POST mapping-save' { (Invoke-CssWebCapture { Save-CssWebMapping $Shared -Target (& $arg 'target') -Expression (& $arg 'expression') }).Output | Select-Object -Last 1 }
             'POST mapping-revert' { (Invoke-CssWebCapture { Save-CssWebMapping $Shared -Target (& $arg 'target') -Revert }).Output | Select-Object -Last 1 }
             'POST schema-import' { (Invoke-CssWebCapture { Invoke-CssWebSchemaImport $Shared -Source (& $arg 'source') -Json "$(& $arg 'json')" -FileName "$(& $arg 'fileName')" -Apply:([bool](& $arg 'apply')) }).Output | Select-Object -Last 1 }
-            'POST job-start' { Start-CssWebJob $Shared -Kind (& $arg 'kind') -Identity (& $arg 'identity') -Targets @(& $arg 'targets') -AllMappings:([bool](& $arg 'allMappings')) -IncludeUnchanged:([bool](& $arg 'includeUnchanged')) }
+            'POST job-start' { Start-CssWebJob $Shared -Kind (& $arg 'kind') -Identity (& $arg 'identity') -Targets @(& $arg 'targets') -AllMappings:([bool](& $arg 'allMappings')) -IncludeUnchanged:([bool](& $arg 'includeUnchanged')) -Migration:([bool](& $arg 'migration')) }
             'POST control' { Invoke-CssWebControl $Shared -Action (& $arg 'action') -Resume "$(& $arg 'resume')" }
             'POST shutdown' { [ordered]@{ ok = $true } }
             default { return @{ Status = 404; Body = [ordered]@{ ok = $false; error = (Get-CssText "API がありません: $Method $Name" "No such API: $Method $Name") }; Shutdown = $false } }

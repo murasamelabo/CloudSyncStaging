@@ -63,9 +63,13 @@ body.embedded .rp-head { display: none; }
   const attrSummary = Array.isArray(S.Attributes) ? S.Attributes : (S.Attributes ? [S.Attributes] : []);
   // 変わらない属性の行と、変化なしのユーザーを除いて作ったレポートか（Invoke-CssDiff を -IncludeUnchanged なしで動かしたとき）
   const omitted = !!D.UnchangedOmitted;
+  // 移行前の突き合わせ（Invoke-CssDiff -Migration）か。ルールは 1 つで、Entra の今の値と比べる
+  const migration = D.Mode === 'Migration';
+  const M = D.Migration || null;
+  const checks = V.objs(D.Checks);
   // 一覧は PAGE 人ずつ出す（人数が多いと、全員を一度に描くのに時間がかかる）
   const PAGE = 200;
-  const st = { q: '', cats: new Set(), attr: '', entra: false, errors: false, all: !D.AllMappings && !omitted, open: new Set(), limit: PAGE };
+  const st = { q: '', cats: new Set(), attr: '', entra: false, errors: false, all: !D.AllMappings && !omitted, open: new Set(), limit: PAGE, onlyLimit: PAGE };
   const entraCount = users.filter((u) => V.arr(u.EntraChanges).length).length;
   const leaf = (p) => String(p || '').split(/[\\/]/).pop();
   const afterSource = {
@@ -78,12 +82,14 @@ body.embedded .rp-head { display: none; }
   function header() {
     const src = D.AfterSchema && afterSource[D.AfterSchema.Source];
     return `<header class="rp-head">
-      ${V.icon('git-compare')}<div><h1>${L('Cloud Sync のルール変更の差分レポート', 'Diff report for Cloud Sync rule changes')}</h1>
+      ${V.icon('git-compare')}<div><h1>${migration ? L('Cloud Sync の移行前の突き合わせのレポート', 'Pre-migration comparison report for Cloud Sync') : L('Cloud Sync のルール変更の差分レポート', 'Diff report for Cloud Sync rule changes')}</h1>
       <dl class="rp-meta">
         <dt>${L('作成', 'Created')}</dt><dd>${esc(V.fmtTime(D.GeneratedAt))}</dd>
         ${D.Configuration ? `<dt>${L('構成', 'Configuration')}</dt><dd>${esc(D.Configuration)}</dd>` : ''}
-        <dt>${L('変更前のルール', 'Before (current rules)')}</dt><dd>${esc(leaf(D.BeforeSchema && D.BeforeSchema.Path))}</dd>
-        <dt>${L('変更後のルール', 'After (proposed rules)')}</dt><dd>${esc(leaf(D.AfterSchema && D.AfterSchema.Path))}${src ? L(`（${esc(src)}）`, ` (${esc(src)})`) : ''}</dd>
+        ${migration && leaf(D.BeforeSchema && D.BeforeSchema.Path) === leaf(D.AfterSchema && D.AfterSchema.Path)
+          ? `<dt>${L('評価したルール', 'Evaluated rules')}</dt><dd>${esc(leaf(D.AfterSchema && D.AfterSchema.Path))}</dd>`
+          : `<dt>${L('変更前のルール', 'Before (current rules)')}</dt><dd>${esc(leaf(D.BeforeSchema && D.BeforeSchema.Path))}</dd>
+        <dt>${L('変更後のルール', 'After (proposed rules)')}</dt><dd>${esc(leaf(D.AfterSchema && D.AfterSchema.Path))}${src ? L(`（${esc(src)}）`, ` (${esc(src)})`) : ''}</dd>`}
         <dt>AD</dt><dd>${esc(String(D.AdSource || '').replace(/[A-Za-z]:\\(?:[^\\（]*\\)*/g, ''))}</dd>
         <dt>Entra</dt><dd>${D.EntraCompared ? L('現在の値と比べた', 'Compared with current values') : L('比べていない', 'Not compared')}</dd>
         <dt>${L('評価した属性', 'Evaluated attributes')}</dt><dd>${D.AllMappings ? L('すべてのマッピング', 'All mappings') : L(`変わったマッピング（${esc(targets.join('、') || 'なし')}）`, `Changed mappings (${esc(targets.join(', ') || 'none')})`)}</dd>
@@ -99,7 +105,7 @@ body.embedded .rp-head { display: none; }
         <div class="num${counts[c] ? '' : ' zero'}">${counts[c] ?? 0}</div><div class="lbl">${V.icon(V.CATS[c].icon)}${esc(V.CATS[c].label)}</div></${tag}>`;
     });
     if (D.EntraCompared) {
-      t.push(`<button class="tile t-entra${st.entra ? ' active' : ''}" data-entra="1"><div class="num${entraCount ? '' : ' zero'}">${entraCount}</div><div class="lbl">${V.icon('cloud')}${L('Entra の値が変わるユーザー', 'Users with Entra changes')}</div></button>`);
+      t.push(`<button class="tile t-entra${st.entra ? ' active' : ''}" data-entra="1"><div class="num${entraCount ? '' : ' zero'}">${entraCount}</div><div class="lbl">${V.icon('cloud')}${migration ? L('Entra の今の値と違うユーザー', 'Users that differ from Entra') : L('Entra の値が変わるユーザー', 'Users with Entra changes')}</div></button>`);
     }
     const stats = L(`AD のユーザー ${S.Users ?? '?'} 人。式の評価は、API で ${S.Api ?? 0} 回（${S.ApiSec ?? 0} 秒）、保存した結果を使って ${S.CacheHits ?? 0} 回、API を使わずに ${S.Local ?? 0} 回。全体 ${S.ElapsedSec ?? '?'} 秒`,
       `${S.Users ?? '?'} AD users. Expressions evaluated: ${S.Api ?? 0} by API (${S.ApiSec ?? 0} s), ${S.CacheHits ?? 0} from saved results, ${S.Local ?? 0} without the API. Total ${S.ElapsedSec ?? '?'} s`);
@@ -117,7 +123,45 @@ body.embedded .rp-head { display: none; }
     const rows = attrSummary.map((a) => `<tr class="clickable${st.attr === a.Target ? ' open' : ''}" data-attr="${esc(a.Target)}">
       <td><b>${esc(a.Target)}</b></td>${[a.Changed, a.New, a.EntraChange].map((n) => `<td class="num${n ? '' : ' zero'}">${n}</td>`).join('')}<td class="num${a.Errors ? '' : ' zero'}">${a.Errors ? `<span class="err">${a.Errors}</span>` : 0}</td></tr>`).join('');
     return `<section class="card"><div class="card-head"><h2>${L('属性ごとの件数', 'Counts by attribute')}</h2><span class="muted" style="font-size:12.5px">${L('行を押すと、その属性が変わるユーザーに絞ります', 'Select a row to show only users whose value for that attribute changes')}</span></div>
-      <table class="grid attr-sum"><thead><tr><th>${L('属性', 'Attribute')}</th><th class="num">${L('値が変わる', 'Value changes')}</th><th class="num">${L('新規作成で入る', 'Set on create')}</th><th class="num">${L('Entra の値が変わる', 'Value in Entra changes')}</th><th class="num">${L('評価エラー', 'Evaluation errors')}</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+      <table class="grid attr-sum"><thead><tr><th>${L('属性', 'Attribute')}</th><th class="num">${L('値が変わる', 'Value changes')}</th><th class="num">${L('新規作成で入る', 'Set on create')}</th><th class="num">${migration ? L('Entra の今の値と違う', 'Differs from Entra') : L('Entra の値が変わる', 'Value in Entra changes')}</th><th class="num">${L('評価エラー', 'Evaluation errors')}</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+  }
+
+  // スコープと上限の点検（変更後のルール。読んだユーザーからわかる項目）
+  function checkSection() {
+    if (!checks.length) return '';
+    const n = V.checkCounts(checks);
+    const badge = n.error ? `<span class="badge b-error">${L(`エラー ${n.error}`, `${n.error} ${n.error === 1 ? 'error' : 'errors'}`)}</span>` : '';
+    const badge2 = n.warning ? `<span class="badge b-warn">${L(`警告 ${n.warning}`, `${n.warning} ${n.warning === 1 ? 'warning' : 'warnings'}`)}</span>` : '';
+    return `<section class="card"><div class="card-head"><h2>${L('スコープと上限の点検', 'Scope and limits checks')}</h2>${badge}${badge2}
+      <span class="muted" style="font-size:12.5px">${L(migration ? '評価したルールについて' : '変更後のルールについて', migration ? 'For the evaluated rules' : 'For the after rules')}</span></div>
+      <div class="card-body">${V.checksHtml(checks)}</div></section>`;
+  }
+
+  // 移行前の突き合わせ: Entra で同期しているのに、このルールでは同期の対象にならない人と、マッピングにない属性
+  const REASON = { OutOfScope: L('AD にいるが、スコープ外', 'In AD, but out of scope'), NotInAd: L('読んだ AD に見つからない', 'Not found in the AD that was read'), Unknown: L('AD にいるが、スコープを判定できない', "In AD, but the scope can't be determined") };
+  function migrationSection() {
+    if (!M) return '';
+    const r = M.EntraOnlyByReason || {};
+    const only = V.objs(M.EntraOnly);
+    const un = V.objs(M.UnmappedAttributes);
+    const rows = only.slice(0, st.onlyLimit).map((u) => `<tr><td><b>${esc(u.UserPrincipalName || '')}</b><div class="sub">${esc(u.DisplayName || '')}</div></td>
+      <td>${esc(REASON[u.Reason] || u.Reason)}${u.ScopeReason ? `<div class="sub">${esc(u.ScopeReason)}</div>` : ''}</td>
+      <td class="mono small">${esc(u.AdDistinguishedName || u.OnPremisesDistinguishedName || '')}</td>
+      <td class="small">${esc(V.fmtTime(u.LastSync))}</td></tr>`).join('');
+    const rest = Math.min(only.length, M.EntraOnlyCount || only.length) - st.onlyLimit;
+    const more = rest > 0 ? `<div class="card-body"><button class="btn" data-more-only="1">${L(`さらに ${Math.min(PAGE, rest)} 人を表示（残り ${rest} 人）`, `Show ${Math.min(PAGE, rest)} more (${rest} left)`)}</button></div>` : '';
+    const urows = un.map((a) => `<tr><td><b>${esc(a.Target)}</b></td><td class="mono small">${esc(a.Property)}</td><td class="num">${a.Users}</td><td class="small">${esc(V.arr(a.Samples).join(', '))}</td></tr>`).join('');
+    return `<section class="card"><div class="card-head"><h2>${L('Entra で同期しているのに、このルールでは同期の対象にならないユーザー', 'Users synced to Entra that these rules do not sync')}</h2><span class="badge b-plain">${L(`${M.EntraOnlyCount} 人`, `${M.EntraOnlyCount}`)}</span></div>
+      <div class="card-body muted" style="font-size:12.5px">${L(`Entra で同期しているユーザー（onPremisesSyncEnabled）${M.EntraSynced} 人のうち、このルールで同期の対象になるのは ${M.Matched} 人です。対象にならない人は、スコープ外 ${r.OutOfScope || 0} 人、読んだ AD に見つからない ${r.NotInAd || 0} 人、判定できない ${r.Unknown || 0} 人です。ソースアンカー（onPremisesImmutableId）で AD のユーザーと突き合わせています。${M.InScopeByJoin ? `このルールのスコープに入る AD のユーザーのうち、Entra にいない（新しく作られる）のは ${M.InScopeByJoin.None} 人、ソースアンカーは違うが UPN が同じユーザーがいるのは ${M.InScopeByJoin.UpnCandidate} 人です。` : ''}`,
+        `Of the ${M.EntraSynced} users synced to Entra (onPremisesSyncEnabled), ${M.Matched} are synced by these rules. Not synced: ${r.OutOfScope || 0} out of scope, ${r.NotInAd || 0} not found in the AD that was read, ${r.Unknown || 0} can't be determined. Users are matched with AD by source anchor (onPremisesImmutableId).${M.InScopeByJoin ? ` Of the AD users in these rules' scope, ${M.InScopeByJoin.None} are not in Entra (they would be created) and ${M.InScopeByJoin.UpnCandidate} have a different source anchor but an Entra user with the same UPN.` : ''}`)}
+        ${M.EntraOnlyTruncated ? L(`一覧には先頭の ${only.length} 人だけを入れています。`, ` The list contains only the first ${only.length}.`) : ''}</div>
+      ${only.length ? `<table class="grid"><thead><tr><th>${L('Entra のユーザー', 'Entra user')}</th><th>${L('理由', 'Reason')}</th><th>${L('AD の DN（AD にいなければ Entra に記録された DN）', 'AD DN (if not in AD, the DN recorded in Entra)')}</th><th>${L('最後の同期', 'Last sync')}</th></tr></thead><tbody>${rows}</tbody></table>${more}` : `<div class="card-body"><div class="empty">${L('いません', 'None')}</div></div>`}
+    </section>
+    <section class="card"><div class="card-head"><h2>${L('このルールのマッピングにないが、Entra に値がある属性', 'Attributes with values in Entra that no mapping in these rules writes')}</h2><span class="badge b-plain">${L(`${un.length} 個`, `${un.length}`)}</span></div>
+      <div class="card-body muted" style="font-size:12.5px">${L('同期の対象になるユーザーのうち、Entra に値がある人の数です。このルールに移ると、これらの値は更新されなくなります（消えはしません）。調べるのは、Graph の user のプロパティに当たる属性だけです（ディレクトリ拡張、manager、グループのメンバーは見ていません）。',
+        'The number of users synced by these rules who have a value in Entra. After the move to these rules, these values are no longer updated (they are not removed). Only attributes that correspond to Graph user properties are checked (directory extensions, manager, and group membership are not).')}</div>
+      ${un.length ? `<table class="grid attr-sum"><thead><tr><th>${L('属性', 'Attribute')}</th><th>${L('Graph のプロパティ', 'Graph property')}</th><th class="num">${L('値がある人数', 'Users with a value')}</th><th>${L('例', 'Examples')}</th></tr></thead><tbody>${urows}</tbody></table>` : `<div class="card-body"><div class="empty">${L('ありません', 'None')}</div></div>`}
+    </section>`;
   }
 
   function warnSection() {
@@ -135,7 +179,7 @@ body.embedded .rp-head { display: none; }
           <input type="search" id="q" placeholder="${esc(L('名前、UPN、DN で検索', 'Search by name, UPN, or DN'))}" value="${esc(st.q)}" style="width:240px">
           ${chips}
           <select id="attr" title="${esc(L('属性で絞る', 'Filter by attribute'))}">${attrOpts}</select>
-          ${D.EntraCompared ? `<label class="check"><input type="checkbox" id="entra"${st.entra ? ' checked' : ''}>${L('Entra の値が変わる', 'Value in Entra changes')}</label>` : ''}
+          ${D.EntraCompared ? `<label class="check"><input type="checkbox" id="entra"${st.entra ? ' checked' : ''}>${migration ? L('Entra の今の値と違う', 'Differs from Entra') : L('Entra の値が変わる', 'Value in Entra changes')}</label>` : ''}
           <label class="check"><input type="checkbox" id="errors"${st.errors ? ' checked' : ''}>${L('評価エラーあり', 'Has evaluation errors')}</label>
           ${omitted ? '' : `<label class="check"><input type="checkbox" id="all"${st.all ? ' checked' : ''}>${L('変わらない属性も表示', 'Show unchanged attributes too')}</label>`}
           <span class="count" id="count"></span>
@@ -196,15 +240,16 @@ body.embedded .rp-head { display: none; }
 
   function render() {
     st.limit = PAGE;
-    app.innerHTML = header() + tiles() + changeSection() + warnSection() + attrSection() + userSection() +
+    app.innerHTML = header() + tiles() + (migration ? '' : changeSection()) + warnSection() + checkSection() + migrationSection() + attrSection() + userSection() +
       `<p class="footer">${L('このレポートには AD と Entra のユーザーの属性値が入っています。共有するときは注意してください。CloudSyncStaging で作成。', 'This report contains attribute values of users in AD and Entra. Take care when you share it. Created with CloudSyncStaging.')}</p>`;
     renderUsers();
   }
 
   app.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-cat],[data-entra],[data-chip],[data-attr],[data-dn],[data-more]');
+    const t = e.target.closest('[data-cat],[data-entra],[data-chip],[data-attr],[data-dn],[data-more],[data-more-only]');
     if (!t) return;
     if (t.dataset.more) { st.limit += PAGE; renderUsers(); return; }
+    if (t.dataset.moreOnly) { const y = window.scrollY; st.onlyLimit += PAGE; render(); window.scrollTo(0, y); return; }
     if (t.dataset.cat || t.dataset.chip) {
       const c = t.dataset.cat || t.dataset.chip;
       if (t.dataset.cat) { st.cats = st.cats.has(c) && st.cats.size === 1 ? new Set() : new Set([c]); }

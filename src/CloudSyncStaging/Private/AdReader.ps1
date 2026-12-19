@@ -153,8 +153,10 @@ function Read-CssAdUser {
         $searcher.PageSize = $PageSize
         $searcher.SearchScope = 'Subtree'
         foreach ($n in $names) { $null = $searcher.PropertiesToLoad.Add($n) }
-        $results = $searcher.FindAll()
+        $results = $null
         try {
+            # DN がないと、FindAll か、結果を読み始めたところで例外になる
+            $results = $searcher.FindAll()
             foreach ($r in $results) {
                 $o = ConvertFrom-CssSearchResult -Result $r -Attributes $names
                 if ($seen.ContainsKey($o.DistinguishedName)) { continue }
@@ -162,8 +164,103 @@ function Read-CssAdUser {
                 $o
             }
         }
-        finally { $results.Dispose() }
+        catch {
+            # スコープの OU の名前を変えたり消したりすると、その DN はない。ほかの場所は読み続ける（点検で知らせる）
+            if (-not (Test-CssAdNoSuchObject $_.Exception)) { throw }
+            Write-Warning (Get-CssText "AD に $base がありません（名前を変えたか、移したか、消した可能性があります）。この場所は読みません" "$base was not found in AD (it may have been renamed, moved, or deleted). This location is skipped")
+        }
+        finally {
+            if ($results) { $results.Dispose() }
+            Close-CssDirectoryEntry $entry
+        }
     }
+}
+
+function ConvertTo-CssLdapFilterValue {
+    <# LDAP のフィルターの値に入れる文字列をエスケープする（DN の中の \ も \5c にする） #>
+    param([string]$Value)
+    $Value -replace '\\', '\5c' -replace '\*', '\2a' -replace '\(', '\28' -replace '\)', '\29' -replace "`0", '\00'
+}
+
+function Close-CssDirectoryEntry {
+    <# DirectoryEntry を閉じる。DN のオブジェクトがないと、PowerShell が Dispose を探すだけでエラーになるので、IDisposable として呼び、エラーは捨てる #>
+    param($Entry)
+    if ($null -eq $Entry) { return }
+    try { ([System.IDisposable]$Entry).Dispose() } catch { }
+}
+
+function Test-CssAdNoSuchObject {
+    <# LDAP のエラーが「そのようなオブジェクトはない」（0x80072030。DN の OU やグループがない）か #>
+    param($Exception)
+    $ex = $Exception
+    while ($ex) {
+        if ($ex.HResult -eq -2147016656) { return $true }
+        $ex = $ex.InnerException
+    }
+    $false
+}
+
+function Test-CssAdDn {
+    <# DN のオブジェクトが AD にあるか（読み取りだけ）。ない（そのようなオブジェクトはない、0x80072030）なら $false #>
+    param([string]$Server, [System.Management.Automation.PSCredential]$Credential, [Parameter(Mandatory)][string]$Dn)
+    $entry = New-CssDirectoryEntry -Server $Server -Dn $Dn -Credential $Credential
+    try {
+        $s = New-Object System.DirectoryServices.DirectorySearcher($entry)
+        $s.SearchScope = 'Base'
+        $s.Filter = '(objectClass=*)'
+        $null = $s.PropertiesToLoad.Add('distinguishedName')
+        return ($null -ne $s.FindOne())
+    }
+    catch {
+        if (Test-CssAdNoSuchObject $_.Exception) { return $false }
+        throw
+    }
+    finally { Close-CssDirectoryEntry $entry }
+}
+
+function Get-CssAdCount {
+    <# フィルターに合うオブジェクトの数（読み取りだけ。ページングで数える） #>
+    param([string]$Server, [System.Management.Automation.PSCredential]$Credential, [Parameter(Mandatory)][string]$SearchBase, [Parameter(Mandatory)][string]$Filter, [int]$PageSize = 1000)
+    $entry = New-CssDirectoryEntry -Server $Server -Dn $SearchBase -Credential $Credential
+    $results = $null
+    try {
+        $s = New-Object System.DirectoryServices.DirectorySearcher($entry)
+        $s.Filter = $Filter
+        $s.PageSize = $PageSize
+        $s.SearchScope = 'Subtree'
+        $null = $s.PropertiesToLoad.Add('distinguishedName')
+        $results = $s.FindAll()
+        $n = 0
+        foreach ($r in $results) { $n++ }
+        $n
+    }
+    finally {
+        if ($results) { $results.Dispose() }
+        Close-CssDirectoryEntry $entry
+    }
+}
+
+function Get-CssAdGroupMemberCount {
+    <#
+        グループのメンバーの数（読み取りだけ）。
+        Direct: 直接のメンバー（種類を問わない）。NestedGroups: メンバーのグループ。
+        NestedOnlyUsers: 入れ子のグループを通してだけメンバーのユーザー（LDAP_MATCHING_RULE_IN_CHAIN で数え、直接のメンバーを除く）
+    #>
+    param([string]$Server, [System.Management.Automation.PSCredential]$Credential, [Parameter(Mandatory)][string]$DomainDn, [Parameter(Mandatory)][string]$GroupDn)
+    $v = ConvertTo-CssLdapFilterValue $GroupDn
+    $direct = Get-CssAdCount -Server $Server -Credential $Credential -SearchBase $DomainDn -Filter "(memberOf=$v)"
+    $groups = Get-CssAdCount -Server $Server -Credential $Credential -SearchBase $DomainDn -Filter "(&(objectCategory=group)(memberOf=$v))"
+    $nested = 0
+    if ($groups -gt 0) {
+        $nested = Get-CssAdCount -Server $Server -Credential $Credential -SearchBase $DomainDn -Filter "(&(objectCategory=person)(objectClass=user)(memberOf:1.2.840.113556.1.4.1941:=$v)(!(memberOf=$v)))"
+    }
+    New-Object psobject -Property ([ordered]@{ Direct = $direct; NestedGroups = $groups; NestedOnlyUsers = $nested })
+}
+
+function Get-CssAdDomainObjectCount {
+    <# ドメインのユーザー、グループ、連絡先の数（読み取りだけ。Cloud Sync が同期する種類） #>
+    param([string]$Server, [System.Management.Automation.PSCredential]$Credential, [Parameter(Mandatory)][string]$DomainDn)
+    Get-CssAdCount -Server $Server -Credential $Credential -SearchBase $DomainDn -Filter '(|(&(objectCategory=person)(objectClass=user))(objectCategory=group)(objectClass=contact))'
 }
 
 function Write-CssAdSnapshot {

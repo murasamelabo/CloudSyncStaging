@@ -259,8 +259,41 @@ const CssView = (() => {
       <div class="ch-body">${body}</div></div>`;
   }
 
+  // スコープと上限の点検の結果（Test-CssSyncScope、Invoke-CssDiff の Checks、Web UI の点検）。エラー、警告、情報、問題なしの順に並べる
+  const CHECK_ORDER = ['Error', 'Warning', 'Info', 'Ok'];
+  // オブジェクトの配列にする（arr は値を文字列にするので、オブジェクトには使わない）
+  function objs(v) { return Array.isArray(v) ? v : (v == null ? [] : [v]); }
+  function checkLevel(level) {
+    return {
+      Error: { cls: 'b-error', icon: 'x-circle', label: L('エラー', 'Error') },
+      Warning: { cls: 'b-warn', icon: 'alert', label: L('警告', 'Warning') },
+      Info: { cls: 'b-info', icon: 'info', label: L('情報', 'Info') },
+      Ok: { cls: 'b-ok', icon: 'check-circle', label: L('問題なし', 'OK') },
+    }[level] || { cls: 'b-plain', icon: 'info', label: String(level || '') };
+  }
+  function checksHtml(checks, opt = {}) {
+    const list = objs(checks).slice().sort((a, b) => CHECK_ORDER.indexOf(a.Level) - CHECK_ORDER.indexOf(b.Level));
+    if (!list.length) return `<div class="empty">${L('点検の結果はありません', 'No check results')}</div>`;
+    const max = opt.maxItems || 20;
+    return `<div class="ck-list">${list.map((c) => {
+      const lv = checkLevel(c.Level);
+      const items = arr(c.Items);
+      const more = items.length > max ? `<li class="faint">${L(`ほか ${items.length - max} 件`, `and ${items.length - max} more`)}</li>` : '';
+      return `<div class="ck">
+        <div class="ck-head"><span class="badge ${lv.cls}">${icon(lv.icon)}${esc(lv.label)}</span><b>${esc(c.Title)}</b>${c.Source ? `<a class="small" href="${esc(c.Source)}" target="_blank" rel="noopener noreferrer">${icon('link-external')}Learn</a>` : ''}</div>
+        <div class="ck-detail">${esc(c.Detail)}</div>
+        ${items.length ? `<ul class="ck-items">${items.slice(0, max).map((i) => `<li>${esc(i)}</li>`).join('')}${more}</ul>` : ''}
+      </div>`;
+    }).join('')}</div>`;
+  }
+  // 点検の件数（エラーと警告）
+  function checkCounts(checks) {
+    const list = objs(checks);
+    return { error: list.filter((c) => c.Level === 'Error').length, warning: list.filter((c) => c.Level === 'Warning').length, total: list.length };
+  }
+
   // 読み込んだときに保存してある表示の色を当てる（レポートは head で親の画面の色を先に当てている）
   if (!document.documentElement.dataset.colorMode) applyColorMode(getColorMode());
 
-  return { CATS, CAT_ORDER, JOIN, icon, fillIcons, getColorMode, setColorMode, applyColorMode, esc, arr, sameVals, valsHtml, catBadge, statusBadge, entraBadge, fmtTime, scopeHtml, attrTableHtml, userDetailHtml, changeHtml, markDiff };
+  return { CATS, CAT_ORDER, JOIN, icon, fillIcons, getColorMode, setColorMode, applyColorMode, esc, arr, sameVals, valsHtml, catBadge, statusBadge, entraBadge, fmtTime, scopeHtml, attrTableHtml, userDetailHtml, changeHtml, markDiff, objs, checkLevel, checksHtml, checkCounts };
 })();
