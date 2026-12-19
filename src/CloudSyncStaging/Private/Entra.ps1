@@ -96,16 +96,22 @@ function Get-CssEntraUserIndex {
 function Test-CssValueEqual {
     <# 値（文字列の配列）を比べる。空と値なしは同じ。真偽値は大文字小文字を区別しない。複数値は順序を問わない #>
     param([string[]]$A, [string[]]$B)
-    $a = @($A | Where-Object { $null -ne $_ -and $_ -ne '' })
-    $b = @($B | Where-Object { $null -ne $_ -and $_ -ne '' })
-    if ($a.Count -ne $b.Count) { return $false }
-    if ($a.Count -eq 0) { return $true }
-    if ($a.Count -eq 1) {
-        if ($a[0] -in 'True', 'False' -or $b[0] -in 'True', 'False') { return $a[0] -ieq $b[0] }
-        return $a[0] -ceq $b[0]
+    # 属性ごと・ユーザーごとに何度も呼ぶので、パイプラインを使わない。
+    # PowerShell の変数名は大文字小文字を区別しないので、$A、$B と別の名前（$va、$vb）にする
+    $va = [System.Collections.Generic.List[string]]::new()
+    foreach ($x in $A) { if ($null -ne $x -and $x -ne '') { $va.Add($x) } }
+    $vb = [System.Collections.Generic.List[string]]::new()
+    foreach ($x in $B) { if ($null -ne $x -and $x -ne '') { $vb.Add($x) } }
+    if ($va.Count -ne $vb.Count) { return $false }
+    if ($va.Count -eq 0) { return $true }
+    if ($va.Count -eq 1) {
+        if ($va[0] -in 'True', 'False' -or $vb[0] -in 'True', 'False') { return $va[0] -ieq $vb[0] }
+        return $va[0] -ceq $vb[0]
     }
-    $sa = [string[]]($a | Sort-Object -CaseSensitive)
-    $sb = [string[]]($b | Sort-Object -CaseSensitive)
+    $sa = $va.ToArray()
+    $sb = $vb.ToArray()
+    [Array]::Sort($sa, [StringComparer]::Ordinal)
+    [Array]::Sort($sb, [StringComparer]::Ordinal)
     for ($i = 0; $i -lt $sa.Count; $i++) { if ($sa[$i] -cne $sb[$i]) { return $false } }
     $true
 }

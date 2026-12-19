@@ -125,7 +125,8 @@ function Invoke-CssUserDiff {
             if ($ar -and $ar.NoFlow) { $notes.Add((Get-CssText '変更後の値が空なので、この属性は Entra に送られず、Entra の今の値がそのまま残る（式の IgnoreFlowIfNullOrEmpty）' 'The value after the change is empty, so this attribute is not sent to Entra and the current value in Entra stays (IgnoreFlowIfNullOrEmpty in the expression)')) }
             if ($bm -and $bm.Merged) { $notes.Add((Get-CssText '変更前の式は、AD の user と inetOrgPerson のマッピングで違う。サービスと同じく、スキーマで先に並ぶマッピングの式に値があればその値を、なければもう一方の値を使って評価した（Coalesce）' 'The expression before the change differs between the AD user and inetOrgPerson mappings. As the service does, the tool used the value of the mapping listed first in the schema, or the other value if that one is empty (Coalesce)')) }
             if ($am -and $am.Merged) { $notes.Add((Get-CssText '変更後の式は、AD の user と inetOrgPerson のマッピングで違う。サービスと同じく、スキーマで先に並ぶマッピングの式に値があればその値を、なければもう一方の値を使って評価した（Coalesce）' 'The expression after the change differs between the AD user and inetOrgPerson mappings. As the service does, the tool used the value of the mapping listed first in the schema, or the other value if that one is empty (Coalesce)')) }
-            foreach ($evalNote in @(@($br, $ar) | Where-Object { $_ -and $_.Note } | ForEach-Object { $_.Note } | Select-Object -Unique)) { $notes.Add($evalNote) }
+            if ($br -and $br.Note) { $notes.Add($br.Note) }
+            if ($ar -and $ar.Note -and -not ($br -and $br.Note -ceq $ar.Note)) { $notes.Add($ar.Note) }
 
             $willChange = $null
             if ($entra -and $ev.Mapped -and $ar -and $ar.Ok -and -not $ar.NoFlow) {
@@ -162,13 +163,22 @@ function Invoke-CssUserDiff {
                     EntraWillChange = $willChange
                     BeforeError     = if ($br -and -not $br.Ok) { $br.Error } else { $null }
                     AfterError      = if ($ar -and -not $ar.Ok) { $ar.Error } else { $null }
-                    EvaluatedBy     = (@($br, $ar) | Where-Object { $_ } | ForEach-Object { $_.By } | Sort-Object -Unique) -join ','
+                    EvaluatedBy     = $(if ($br -and $ar -and $br.By -cne $ar.By) { (@($br.By, $ar.By) | Sort-Object) -join ',' } elseif ($br) { $br.By } elseif ($ar) { $ar.By } else { '' })
                     Note            = if ($notes.Count) { $notes -join ' / ' } else { $null }
                 })
         }
         if ($Targets.Count -gt 10) { Write-Progress -Id 1 -Activity $activity -Completed }
-        if ($category -eq 'NoChange' -and ($rows | Where-Object { $_.Status -in 'Changed', 'Added', 'Removed' })) { $category = 'Update' }
     }
+    # 行の集計（多くのユーザーで呼ぶので、1 回のループで数える）
+    $changedAttrs = [System.Collections.Generic.List[string]]::new()
+    $entraChanges = [System.Collections.Generic.List[string]]::new()
+    $errorCount = 0
+    foreach ($r in $rows) {
+        if ($r.Status -in 'Changed', 'Added', 'Removed') { $changedAttrs.Add($r.Target) }
+        elseif ($r.Status -eq 'Error') { $errorCount++ }
+        if ($r.EntraWillChange) { $entraChanges.Add($r.Target) }
+    }
+    if ($category -eq 'NoChange' -and $changedAttrs.Count) { $category = 'Update' }
 
     [pscustomobject]@{
         Category          = $category
@@ -187,10 +197,10 @@ function Invoke-CssUserDiff {
         InScopeAfter      = $sa.InScope
         ScopeReasonBefore = $sb.Reason
         ScopeReasonAfter  = $sa.Reason
-        ChangedAttributes = @($rows | Where-Object { $_.Status -in 'Changed', 'Added', 'Removed' } | ForEach-Object { $_.Target })
-        EntraChanges      = @($rows | Where-Object { $_.EntraWillChange } | ForEach-Object { $_.Target })
-        ErrorCount        = @($rows | Where-Object { $_.Status -eq 'Error' }).Count
-        Attributes        = @($rows)
+        ChangedAttributes = $changedAttrs.ToArray()
+        EntraChanges      = $entraChanges.ToArray()
+        ErrorCount        = $errorCount
+        Attributes        = $rows.ToArray()
     }
 }
 

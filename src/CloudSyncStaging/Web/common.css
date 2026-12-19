@@ -45,7 +45,8 @@ button:focus-visible, a:focus-visible, .chip:focus-visible, .tile:focus-visible 
   background: var(--bgColor-muted); border-bottom: var(--borderWidth-thin) solid var(--borderColor-default);
   border-radius: var(--borderRadius-medium) var(--borderRadius-medium) 0 0;
 }
-.card > .card-head h2 { font-size: var(--text-body-size-medium); }
+/* 見出しは折り返さない（右に並ぶ操作が増えたときは、説明の文が縮む） */
+.card > .card-head h2 { font-size: var(--text-body-size-medium); white-space: nowrap; flex: none; }
 .card > .card-body { padding: 16px; }
 .stack > * + * { margin-top: 16px; }
 

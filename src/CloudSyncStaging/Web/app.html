@@ -118,6 +118,7 @@
         <span class="muted small" data-en="Evaluates everyone who could be in scope and creates a diff report (HTML, JSON, CSV)">スコープに入りうる全員を評価し、差分のレポート（HTML、JSON、CSV）を作ります</span>
         <div class="spacer"></div>
         <label class="check" data-en="Evaluate all mappings"><input type="checkbox" id="run-all">すべてのマッピングを評価する</label>
+        <label class="check" data-en="Include unchanged attributes and users" title="既定では、値の変わる属性と、一覧に出すユーザーだけをレポートに入れます。人数が多いと、レポートが大きくなります" data-en-title="By default, the report contains only the attributes whose values change and the users to list. With many users, the report gets large"><input type="checkbox" id="run-unchanged">変わらない属性とユーザーも入れる</label>
         <button class="btn primary" id="run-start" data-icon="play" data-en="Start full run">全体実行</button>
       </div>
       <div class="card-body" id="run-progress" hidden></div>

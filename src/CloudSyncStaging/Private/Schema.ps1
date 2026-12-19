@@ -56,6 +56,8 @@ function ConvertTo-CssSchemaModel {
 
     $objectMappings = [ordered]@{}
     $order = [System.Collections.Generic.List[string]]::new()
+    # スコープの設定を 1 つの文字列にしたもの。変更前と変更後で同じなら、スコープの判定は 1 回でよい（Test-CssSameScope）
+    $scopeParts = [System.Collections.Generic.List[object]]::new()
     foreach ($om in $rule['objectMappings'].AsArray()) {
         if ("$($om['targetObjectName'])" -ne $script:CssUserTargetObject) { continue }
         $sourceName = "$($om['sourceObjectName'])"
@@ -77,17 +79,22 @@ function ConvertTo-CssSchemaModel {
             }
         }
         $scopeGroups = @()
+        $scopeJson = $null
         if ($om['scope'] -and $om['scope']['inputFilterGroups']) {
-            $scopeGroups = @($om['scope']['inputFilterGroups'].ToJsonString() | ConvertFrom-Json -Depth 50)
+            $scopeJson = $om['scope']['inputFilterGroups'].ToJsonString()
+            $scopeGroups = @($scopeJson | ConvertFrom-Json -Depth 50)
         }
         $objectMappings[$sourceName] = [pscustomobject]@{
-            SourceObject = $sourceName
-            Name         = "$($om['name'])"
-            Enabled      = ("$($om['enabled'])" -eq 'true')
-            ScopeGroups  = $scopeGroups
-            Mappings     = $mappings
+            SourceObject    = $sourceName
+            Name            = "$($om['name'])"
+            Enabled         = ("$($om['enabled'])" -eq 'true')
+            ScopeGroups     = $scopeGroups
+            # スコープフィルターの条件を、比べやすい形にしておく（Test-CssInScope が全員について使う）
+            ScopeConditions = (ConvertTo-CssScopeConditionGroup $scopeGroups)
+            Mappings        = $mappings
         }
         $order.Add($sourceName)
+        $scopeParts.Add([ordered]@{ s = $sourceName; n = "$($om['name'])"; e = "$($om['enabled'])"; f = $scopeJson })
     }
 
     # ターゲット属性ごとの実際の式
@@ -144,6 +151,7 @@ function ConvertTo-CssSchemaModel {
         ContainerFilter = $containers
         GroupFilter     = $groups
         ObjectMappings  = $objectMappings
+        ScopeKey        = ([ordered]@{ c = @($containers); g = @($groups); o = @($scopeParts) } | ConvertTo-Json -Depth 5 -Compress)
         Effective       = $effective
         Warnings        = @($warnings)
     }

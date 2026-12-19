@@ -127,6 +127,33 @@ Test-It 'OU の下にあるかの判定（大文字小文字、空白、エス�
         Assert-True (-not (Test-CssDnUnder 'CN=a\,OU=Pilot,OU=X,DC=contoso,DC=example' 'OU=Pilot,OU=X,DC=contoso,DC=example')) 'エスケープしたカンマ'
     }
 }
+Test-It 'OU が 1 つの RDN だけでも判定できる。キーの大文字小文字を区別する表の値も読む' {
+    InModule {
+        Assert-True (Test-CssDnUnder 'CN=a,DC=example' 'DC=example') 'RDN が 1 つの OU'
+        Assert-True (-not (Test-CssDnUnder 'CN=a,DC=other' 'DC=example')) 'RDN が 1 つの OU（外）'
+        $h = [hashtable]::new()
+        $h['sAMAccountName'] = 'MSOL_1'
+        $o = [pscustomobject]@{ DistinguishedName = 'CN=a,OU=Pilot,DC=contoso,DC=example'; ObjectType = 'user'; Attributes = $h }
+        Assert-Equal 'MSOL_1' (@(Get-CssAdValue $o 'samaccountname') -join ',') '大文字小文字を区別する表'
+        $model = ConvertTo-CssSchemaModel -Json (New-TSchema)
+        $r = Test-CssInScope $o $model
+        Assert-True ($r.InScope -eq $false -and $r.Reason -like '*^MSOL_*') "$($r.InScope) $($r.Reason)"
+    }
+}
+Test-It 'スコープの設定が同じか（同じなら、判定は 1 回）' {
+    InModule {
+        $a = ConvertTo-CssSchemaModel -Json (New-TSchema)
+        $b = ConvertTo-CssSchemaModel -Json (New-TSchema -UserMappings (Set-TMapping (Get-TUserMappings) 'Department' (New-TAttr 'title')))
+        $c = ConvertTo-CssSchemaModel -Json (New-TSchema -Containers 'OU=Other,DC=contoso,DC=example')
+        $d = ConvertTo-CssSchemaModel -Json (New-TSchema -Clauses (@(Get-TUserClauses) + @(New-TClause 'sAMAccountName' 'NOT REGEX MATCH' '^svc-')))
+        Assert-True (Test-CssSameScope $a $b) 'マッピングだけが違う'
+        Assert-True (-not (Test-CssSameScope $a $c)) 'OU が違う'
+        Assert-True (-not (Test-CssSameScope $a $d)) 'スコープフィルターが違う'
+        $o = [pscustomobject]@{ DistinguishedName = 'CN=svc-x,OU=Pilot,DC=contoso,DC=example'; ObjectType = 'user'; Attributes = @{ sAMAccountName = 'svc-x' } }
+        $p = Test-CssInScopePair -AdObject $o -Before $a -After $d -SameScope (Test-CssSameScope $a $d)
+        Assert-Equal 'True|False' "$($p.Before.InScope)|$($p.After.InScope)"
+    }
+}
 Test-It 'OU、グループ、object mapping の有効・無効、フィルターの理由' {
     $model = InModule { param($j) ConvertTo-CssSchemaModel -Json $j } (New-TSchema)
     $r = InModule { param($o, $m) Test-CssInScope $o $m } (New-TObj @{ sAMAccountName = 'a' } 'CN=a,OU=Other,DC=contoso,DC=example'), $model
@@ -402,10 +429,17 @@ Test-It '全件の差分: 分類' {
     Assert-Equal 'Update,Create,Update,Update,Delete' (($by['u1'], $by['u3'], $by['u4'], $by['u5'], $by['svc-backup']) -join ',')
     Assert-True (-not ($by.ContainsKey('u2') -or $by.ContainsKey('u8') -or $by.ContainsKey('MSOL_abc'))) 'スコープ外のままのユーザーは既定で一覧に入れない'
 }
+$script:DiffAll = $null
 Test-It '全件の差分: 属性の前後と Entra の現在値' {
     $u1 = $script:Diff.Users | Where-Object SamAccountName -eq 'u1'
     $d = $u1.Attributes | Where-Object Target -eq 'Department'
     Assert-Equal 'Changed|Sales|Sales (staged)|Sales|True' "$($d.Status)|$($d.Before)|$($d.After)|$($d.Entra)|$($d.EntraWillChange)"
+    Assert-Equal 'Department' (($u1.Attributes | ForEach-Object Target) -join ',') '既定では、変わらない行（Title、UPN）を入れない'
+    Assert-Equal $true $script:Diff.UnchangedOmitted
+    # 変わらない行は -IncludeUnchanged で入る
+    $script:DiffAll = Invoke-CssDiff -BeforeSchemaPath $beforePath -AfterSchemaPath $afterPath -AdSnapshotPath $snapPath -WorkspacePath $diffWork -Target UserPrincipalName -IncludeUnchanged -WarningAction SilentlyContinue 6>$null
+    Assert-Equal $false $script:DiffAll.UnchangedOmitted
+    $u1 = $script:DiffAll.Users | Where-Object SamAccountName -eq 'u1'
     $t = $u1.Attributes | Where-Object Target -eq 'Title'
     Assert-Equal 'Same|Mgr|Mgr' "$($t.Status)|$($t.Before)|$($t.After)" '片方だけの変更は Coalesce で元の値が優先される'
     Assert-True ($t.Note -like '*Coalesce*') $t.Note
@@ -418,6 +452,29 @@ Test-It '全件の差分: 属性の前後と Entra の現在値' {
     $svc = $script:Diff.Users | Where-Object SamAccountName -eq 'svc-backup'
     Assert-True ($svc.ScopeReasonAfter -like '*^svc-*') $svc.ScopeReasonAfter
     Assert-True ($script:Diff.Warnings -like '*Coalesce*') '警告'
+}
+Test-It '全件の差分: 属性ごとの件数は、変わらない行を除いても、すべての行で数える' {
+    # 前のやり方（すべての行を入れた結果を、属性ごとに数え直す）と同じ件数になる
+    $expect = foreach ($t in $script:DiffAll.Targets) {
+        $rows = @($script:DiffAll.Users | ForEach-Object { $_.Attributes } | Where-Object { $_.Target -eq $t })
+        "$t=$(@($rows | Where-Object { $_.Status -in 'Changed', 'Added', 'Removed' }).Count)/$(@($rows | Where-Object { $_.Status -eq 'New' }).Count)/$(@($rows | Where-Object { $_.EntraWillChange }).Count)/$(@($rows | Where-Object { $_.Status -eq 'Error' }).Count)"
+    }
+    $actual = foreach ($a in $script:Diff.Summary.Attributes) { "$($a.Target)=$($a.Changed)/$($a.New)/$($a.EntraChange)/$($a.Errors)" }
+    Assert-Equal ($expect -join ' ') ($actual -join ' ')
+    Assert-Equal ($actual -join ' ') ((@($script:DiffAll.Summary.Attributes) | ForEach-Object { "$($_.Target)=$($_.Changed)/$($_.New)/$($_.EntraChange)/$($_.Errors)" }) -join ' ') '-IncludeUnchanged でも同じ'
+    Assert-True (($actual -join ' ') -like '*Department=3/1/1/0*') ($actual -join ' ')
+}
+Test-It '全件の差分: 変化なしのユーザーは、既定では件数だけ数え、-IncludeUnchanged で一覧に入れる' {
+    $p = @{ BeforeSchemaPath = $beforePath; AfterSchemaPath = $beforePath; AdSnapshotPath = $snapPath; WorkspacePath = $diffWork; Target = 'Department'; WarningAction = 'SilentlyContinue' }
+    $r = Invoke-CssDiff @p 6>$null
+    $n = $r.Summary.Categories.NoChange
+    Assert-True ($n -ge 3) "変化なし: $n"
+    Assert-Equal 0 @($r.Users).Count '一覧には入れない'
+    $html = Get-Content $r.HtmlPath -Raw
+    Assert-True ($html -match '"UnchangedOmitted":true') 'レポートに、除いたことを入れる'
+    $all = Invoke-CssDiff @p -IncludeUnchanged 6>$null
+    Assert-Equal $n @($all.Users | Where-Object Category -eq 'NoChange').Count '-IncludeUnchanged で一覧に入れる'
+    Assert-Equal 'Same' ((@($all.Users)[0].Attributes | ForEach-Object Status) -join ',')
 }
 Test-It '全件の差分: JSON と CSV を書き出す' {
     Assert-True (Test-Path $script:Diff.JsonPath) 'JSON'
@@ -763,6 +820,17 @@ Test-It 'ユーザーの一覧: スコープ内を先に、検索で絞る' {
     Assert-True ($r.users[0].before -or $r.users[0].after) 'スコープ内が先'
     $r = (Invoke-TApi GET users -Query @{ q = 'User Four' }).Body
     Assert-Equal 'u4' (@($r.users).sam -join ',')
+}
+Test-It 'ユーザーの一覧: 返すのは limit 人まで。ほかの人数は more で返し、検索で見つかる' {
+    $all = (Invoke-TApi GET users).Body
+    $r = (Invoke-TApi GET users -Query @{ limit = '2' }).Body
+    Assert-Equal 2 @($r.users).Count
+    Assert-Equal "$($all.total)|$($all.total - 2)" "$($r.matched)|$($r.more)"
+    $last = @($all.users)[-1].sam
+    Assert-True (@($r.users).sam -notcontains $last) "先頭の 2 人に $last は入らない"
+    $r = (Invoke-TApi GET users -Query @{ q = $last.ToUpperInvariant(); limit = '2' }).Body
+    Assert-True (@($r.users).sam -contains $last) "検索（大文字小文字を区別しない）で $last が見つかる"
+    Assert-Equal 0 (Invoke-TApi GET users -Query @{ q = 'no-such-user-xyz' }).Body.matched
 }
 Test-It '単体テストと全体実行の本体: 結果とレポートの URL を返す' {
     $job = [hashtable]::Synchronized(@{ Id = 't1'; Kind = 'user'; State = 'running'; Identity = 'u4'; AllMappings = $false; Targets = @('Department'); Progress = [hashtable]::Synchronized(@{}) })

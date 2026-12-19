@@ -226,6 +226,7 @@
   async function loadUsers(refresh) {
     const r = await api('GET', 'users', refresh ? { refresh: '1' } : undefined);
     S.users = r.users || [];
+    S.usersMore = r.more || 0;
     return S.users;
   }
   const scopeMini = (u) => u.before || u.after
@@ -235,17 +236,36 @@
   function picker(host, onPick) {
     host.innerHTML = `<div class="picker"><input type="text" placeholder="${esc(L('ユーザーを検索（名前、UPN）', 'Search users (name, UPN)'))}" autocomplete="off" spellcheck="false"><div class="pk-list" hidden></div></div>`;
     const input = $('input', host), list = $('.pk-list', host);
-    let items = [], hl = -1, current = null;
+    // 候補はサーバーで探す（人数が多くても、画面には全員を持たない）。何も入れていないときは、最初に読んだ候補を出す
+    let items = [], hl = -1, current = null, more = 0, seq = 0, timer = null;
     const label = (u) => `${u.sam}${u.displayName ? L(`（${u.displayName}）`, ` (${u.displayName})`) : ''}`;
-    function show() {
-      const q = input.value.trim().toLowerCase();
-      const all = S.users || [];
-      items = all.filter((u) => !q || current && input.value === label(current) ||
-        [u.sam, u.upn, u.displayName].some((v) => String(v || '').toLowerCase().includes(q))).slice(0, 60);
+    function draw() {
       hl = -1;
-      list.innerHTML = items.length ? items.map((u, i) => `<div class="pk-item" data-i="${i}"><span class="pk-name">${esc(u.sam || '')}</span><span class="pk-sub">${esc(u.displayName || '')} ${esc(u.upn || '')}</span>${scopeMini(u)}</div>`).join('')
-        : `<div class="pk-empty">${L('見つかりません', 'No users found')}</div>`;
+      list.innerHTML = (items.length ? items.map((u, i) => `<div class="pk-item" data-i="${i}"><span class="pk-name">${esc(u.sam || '')}</span><span class="pk-sub">${esc(u.displayName || '')} ${esc(u.upn || '')}</span>${scopeMini(u)}</div>`).join('')
+        : `<div class="pk-empty">${L('見つかりません', 'No users found')}</div>`) +
+        (more ? `<div class="pk-empty">${L(`ほかに ${more} 人います。名前を足して絞り込んでください`, `${more} more ${more === 1 ? 'user' : 'users'}. Type more of the name to narrow the list`)}</div>` : '');
       list.hidden = false;
+    }
+    function show() {
+      const q = current && input.value === label(current) ? '' : input.value.trim();
+      clearTimeout(timer);
+      const my = ++seq;
+      if (!q) { items = S.users || []; more = S.usersMore || 0; draw(); return; }
+      items = []; more = 0; hl = -1;
+      list.innerHTML = `<div class="pk-empty">${L('探しています…', 'Searching…')}</div>`;
+      list.hidden = false;
+      timer = setTimeout(async () => {
+        try {
+          const r = await api('GET', 'users', { q });
+          if (my !== seq) return;
+          items = r.users || []; more = r.more || 0;
+        } catch (e) {
+          if (my !== seq) return;
+          items = []; more = 0;
+          toast(L('ユーザーを探せません', 'Cannot search users'), 'error', [e.message]);
+        }
+        if (document.activeElement === input) draw();
+      }, 250);
     }
     function pick(u) {
       current = u; input.value = label(u); list.hidden = true; input.blur();
@@ -551,6 +571,7 @@
   // ---- 単体テスト、全体実行（サーバーの専用のランスペースで動く） ----
   async function startJob(kind) {
     const data = { kind, allMappings: kind === 'user' ? $('#unit-all').checked : $('#run-all').checked };
+    if (kind === 'diff') data.includeUnchanged = $('#run-unchanged').checked;
     if (kind === 'user') {
       if (!S.unitUser) { toast(L('ユーザーを選んでください', 'Select a user'), 'warn'); return; }
       data.identity = S.unitUser.dn;

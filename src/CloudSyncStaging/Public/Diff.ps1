@@ -71,11 +71,7 @@ function Test-CssUser {
     )
     $ctx = Initialize-CssDiffContext -BeforeSchemaPath $BeforeSchemaPath -AfterSchemaPath $AfterSchemaPath -WorkspacePath $WorkspacePath `
         -AdSnapshotPath $AdSnapshotPath -Server $Server -Credential $Credential -Target $Target -AllMappings:$AllMappings
-    $ad = if ($ctx.Snapshot) {
-        @($ctx.Snapshot.Objects | Where-Object {
-                $_.DistinguishedName -ieq $Identity -or (@(Get-CssAdValue $_ 'sAMAccountName') -icontains $Identity) -or (@(Get-CssAdValue $_ 'userPrincipalName') -icontains $Identity)
-            })
-    }
+    $ad = if ($ctx.Snapshot) { @(Find-CssAdObject -Objects $ctx.Snapshot.Objects -Identity $Identity) }
     else {
         $attrs = Get-CssRequiredAdAttribute -SchemaPath $ctx.Before.Path, $ctx.After.Path
         @(Read-CssAdUser -Server $Server -Credential $Credential -Attributes $attrs -Identity $Identity)
@@ -128,12 +124,16 @@ function Invoke-CssDiff {
         AD は、変更前と変更後の OU のスコープを合わせた場所から読む（どちらかに OU のスコープがなければドメイン全体）。
         評価する属性は、既定では変わったマッピングだけ（-AllMappings ですべて）。parseExpression の結果は
         作業フォルダーの cache/parse-cache.json にキャッシュする（式と、式が参照する属性の値が同じなら API を呼ばない）。
-        キャッシュにない呼び出しは、評価の前にまとめて並列で行う（-ThrottleLimit、既定 4。1 なら 1 件ずつ）。
+        キャッシュにない呼び出しは、評価の前にまとめて並列で行う（-ThrottleLimit、既定 8。1 なら 1 件ずつ）。
+        結果（JSON、CSV、HTML のレポート）には、既定では値の変わる属性の行と、一覧に出すユーザーだけを入れる。
+        変わらない属性の行（Entra の値も変わらないもの）と、変化なしのユーザーは、件数だけを数える。入れるには -IncludeUnchanged。
         書き出す先は既定で作業フォルダーの reports。戻り値は結果（Summary、Users、JsonPath、CsvPath）。
         AD is read from the combined OU scopes before and after the change (the whole domain if either has no OU scope).
         By default, only the changed mappings are evaluated (-AllMappings evaluates all of them). parseExpression results are
         cached in cache/parse-cache.json in the workspace folder (the API is not called again for the same expression and the same values of the attributes it uses).
-        Calls that are not in the cache are made in parallel before the evaluation (-ThrottleLimit, default 4; 1 makes them one at a time).
+        Calls that are not in the cache are made in parallel before the evaluation (-ThrottleLimit, default 8; 1 makes them one at a time).
+        By default, the result (JSON, CSV, and the HTML report) contains only the attribute rows whose values change and the users to list.
+        Attribute rows that do not change (and whose values in Entra do not change either) and users with no change are only counted. Use -IncludeUnchanged to include them.
         The output goes to reports in the workspace folder by default. Returns the result (Summary, Users, JsonPath, CsvPath).
     .EXAMPLE
         Invoke-CssDiff
@@ -167,18 +167,30 @@ function Invoke-CssDiff {
     }
     Write-Host (Get-CssText "AD のユーザー: $($objects.Count) 件" "AD users: $($objects.Count)")
 
-    # スコープ
-    $scoped = foreach ($o in $objects) {
-        [pscustomobject]@{ Ad = $o; Before = (Test-CssInScope $o $ctx.Before); After = (Test-CssInScope $o $ctx.After) }
+    # スコープ（変更前と変更後でスコープの設定が同じなら、判定は 1 回）
+    Update-CssProgress @{ Phase = (Get-CssText 'スコープを判定しています' 'Checking the scope') }
+    $sameScope = Test-CssSameScope $ctx.Before $ctx.After
+    $scoped = [System.Collections.Generic.List[object]]::new()
+    $relevant = [System.Collections.Generic.List[object]]::new()
+    foreach ($o in $objects) {
+        $b = Test-CssInScope $o $ctx.Before
+        $a = if ($sameScope) { $b } else { Test-CssInScope $o $ctx.After }
+        $s = [pscustomobject]@{ Ad = $o; Before = $b; After = $a }
+        $scoped.Add($s)
+        if ($b.InScope -ne $false -or $a.InScope -ne $false) { $relevant.Add($s) }
     }
-    $relevant = @($scoped | Where-Object { $_.Before.InScope -ne $false -or $_.After.InScope -ne $false })
 
     # Entra
     $index = $null
     if (-not $SkipEntra) {
         Update-CssProgress @{ Phase = (Get-CssText 'Entra のユーザーを読んでいます' 'Reading Entra users') }
-        $anchors = @($relevant | ForEach-Object { Get-CssSourceAnchor $_.Ad })
-        $upns = @($relevant | Where-Object { -not $_.Before.InScope -and $_.After.InScope } | ForEach-Object { @(Get-CssAdValue $_.Ad 'userPrincipalName')[0] })
+        $anchors = [System.Collections.Generic.List[string]]::new()
+        $upns = [System.Collections.Generic.List[string]]::new()
+        foreach ($s in $relevant) {
+            $anchor = Get-CssSourceAnchor $s.Ad
+            if ($anchor) { $anchors.Add($anchor) }
+            if (-not $s.Before.InScope -and $s.After.InScope) { $upn = @(Get-CssAdValue $s.Ad 'userPrincipalName')[0]; if ($upn) { $upns.Add($upn) } }
+        }
         $index = Get-CssEntraUserIndex -Anchors $anchors -UserPrincipalNames $upns -Mode $EntraLookup
         Write-Host (Get-CssText "Entra のユーザーを読みました（$($index.Mode)、ソースアンカーで $($index.ByAnchor.Count) 件）" "Read Entra users ($($index.Mode), $($index.ByAnchor.Count) by source anchor)")
     }
@@ -190,6 +202,9 @@ function Invoke-CssDiff {
     $users = [System.Collections.Generic.List[object]]::new()
     $counts = [ordered]@{}
     foreach ($k in $script:CssCategoryLabels.Keys) { $counts[$k] = 0 }
+    # 属性ごとの件数（ユーザーを評価するたびに数える。変わらない行を結果から除いても、件数はすべての行で数える）
+    $attrCounts = [ordered]@{}
+    foreach ($t in $ctx.Targets) { $attrCounts[$t] = [pscustomobject]@{ Target = $t; Changed = 0; New = 0; EntraChange = 0; Errors = 0 } }
     $i = 0
     $activity = Get-CssText '差分の評価' 'Evaluating the changes'
     $phase = Get-CssText '評価しています' 'Evaluating'
@@ -199,6 +214,7 @@ function Invoke-CssDiff {
         Update-CssProgress @{ Phase = (Get-CssText '評価する式を集めています' 'Collecting the expressions to evaluate') }
         $reqs = @(foreach ($s in $relevant) { Get-CssUserParseRequest -AdObject $s.Ad -Before $ctx.Before -After $ctx.After -Targets $ctx.Targets -Domain $ctx.Domain -ScopeBefore $s.Before -ScopeAfter $s.After })
         $prefetched = Invoke-CssParsePrefetch -Requests $reqs -ThrottleLimit $ThrottleLimit
+        $reqs = $null   # 結果はキャッシュに入ったので、要求の一覧は持たない（人数が多いとメモリを使う）
         if ($prefetched) { Write-Host (Get-CssText "parseExpression を並列（$ThrottleLimit 本）で $prefetched 回呼びました" "Called parseExpression $prefetched times in parallel ($ThrottleLimit at a time)") }
         foreach ($s in $scoped) {
             $i++
@@ -209,6 +225,22 @@ function Invoke-CssDiff {
             Update-CssProgress @{ Phase = $phase; Done = $i; Total = $scoped.Count; Unit = $unit; Current = @(Get-CssAdValue $s.Ad 'sAMAccountName')[0] }
             $u = Invoke-CssUserDiff -AdObject $s.Ad -Before $ctx.Before -After $ctx.After -Targets $ctx.Targets -Domain $ctx.Domain -EntraIndex $index -ScopeBefore $s.Before -ScopeAfter $s.After
             if ($isRelevant) { $counts[$u.Category]++ }
+            $kept = [System.Collections.Generic.List[object]]::new()
+            foreach ($row in $u.Attributes) {
+                $ac = $attrCounts[$row.Target]
+                if ($ac) {
+                    if ($row.Status -in 'Changed', 'Added', 'Removed') { $ac.Changed++ }
+                    elseif ($row.Status -eq 'New') { $ac.New++ }
+                    elseif ($row.Status -eq 'Error') { $ac.Errors++ }
+                    if ($row.EntraWillChange) { $ac.EntraChange++ }
+                }
+                if ($IncludeUnchanged -or $row.Status -notin 'Same', 'NoMapping' -or $row.EntraWillChange) { $kept.Add($row) }
+            }
+            if (-not $IncludeUnchanged) {
+                # 変わらない行は結果に入れない。変化なしで、出す行も紐付けの注記もないユーザーは、件数だけを数える
+                if ($u.Category -eq 'NoChange' -and $kept.Count -eq 0 -and -not $u.JoinNote) { if ($i % 50 -eq 0) { Save-CssParseCache }; continue }
+                $u.Attributes = $kept.ToArray()
+            }
             $users.Add($u)
             if ($i % 50 -eq 0) { Save-CssParseCache }
         }
@@ -218,16 +250,7 @@ function Invoke-CssDiff {
         Save-CssParseCache
     }
 
-    $attrSummary = foreach ($t in $ctx.Targets) {
-        $rows = @($users | ForEach-Object { $_.Attributes } | Where-Object { $_.Target -eq $t })
-        [pscustomobject]@{
-            Target      = $t
-            Changed     = @($rows | Where-Object { $_.Status -in 'Changed', 'Added', 'Removed' }).Count
-            New         = @($rows | Where-Object { $_.Status -eq 'New' }).Count
-            EntraChange = @($rows | Where-Object { $_.EntraWillChange }).Count
-            Errors      = @($rows | Where-Object { $_.Status -eq 'Error' }).Count
-        }
-    }
+    $attrSummary = @($attrCounts.Values)
     $summary = [pscustomobject]@{
         Users       = $objects.Count
         Categories  = [pscustomobject]$counts
@@ -252,6 +275,8 @@ function Invoke-CssDiff {
         Domain        = [pscustomobject]@{ Fqdn = $ctx.Domain.Fqdn; NetBiosName = $ctx.Domain.NetBiosName }
         EntraCompared = -not $SkipEntra
         AllMappings   = [bool]$AllMappings
+        # 変わらない属性の行と、変化なしのユーザーを除いたか（-IncludeUnchanged でないとき）。レポートはこれを見て表示を変える
+        UnchangedOmitted = -not $IncludeUnchanged
         Targets       = @($ctx.Targets)
         SchemaChanges = @($ctx.Changes)
         Warnings      = @($ctx.Warnings)

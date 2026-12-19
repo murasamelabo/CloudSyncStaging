@@ -119,7 +119,7 @@ CloudSyncStaging は、利用する組織に登録したアプリ（パブリッ
 Import-Module ./src/CloudSyncStaging/CloudSyncStaging.psd1
 Start-CssWebUI -TenantId <テナント ID> -ClientId <アプリ ID>            # サインインして、既定のブラウザーで開く
 Start-CssWebUI -AdSnapshotPath .\ad-snapshot.json                      # Connect-CssGraph の後。AD に届かないとき
-Start-CssWebUI -ThrottleLimit 8                                        # 単体テストと全体実行で parseExpression を並列で呼ぶ数（既定 4）
+Start-CssWebUI -ThrottleLimit 16                                       # 単体テストと全体実行で parseExpression を並列で呼ぶ数（既定 8）
 ```
 
 | 画面 | できること |
@@ -127,7 +127,7 @@ Start-CssWebUI -ThrottleLimit 8                                        # 単体�
 | 上の帯（全タブ共通） | 同期ジョブの状態（有効・一時停止、最後の実行、隔離）、停止からの経過時間（1 時間を超えると赤）、ステージングの状態。ステージング開始、反映して再開、取り消して再開、一時停止、再開 |
 | 式エディター | マッピングの一覧と式の編集。入力を止めると、サンプルのユーザーでの変更前の結果、編集中の式の結果、Entra の現在値を並べて出す。保存すると変更後のスキーマ（`schema-proposed.json`）の users と inetOrgPersons の両方に入る。式ビルダーで関数を選んで式を組み立てられる。変更後のスキーマを JSON で読み込む・書き出すこともできる |
 | 単体テスト | 1 人について、スコープ、紐付け、属性ごとの変更前後と Entra の現在値 |
-| 全体実行 | スコープに入りうる全員を評価して進捗を出し、HTML のレポートを画面の中に開く（JSON と CSV も作る） |
+| 全体実行 | スコープに入りうる全員を評価して進捗を出し、HTML のレポートを画面の中に開く（JSON と CSV も作る）。「変わらない属性とユーザーも入れる」を選ぶと、変わらない属性の行と、変化なしのユーザーもレポートに入れる |
 
 - 反映と取り消しは、確認ダイアログで変更の中身（式の前後、OU、スコープフィルター）を見て、再開の方法（再開する、やり直して再開する、再開しない）を選んでから行う。
   確認ダイアログの下には、その操作で Graph に書き込むかどうかを出す
@@ -216,7 +216,8 @@ Compare-CssSchema
 Test-CssUser -Identity cs-user01            # 1 人。-AllMappings ですべてのマッピング
 Invoke-CssDiff                              # スコープに入りうる全員。staging/reports に HTML、JSON、CSV
 Invoke-CssDiff -AdSnapshotPath .\ad-snapshot.json   # AD に届かないとき
-Invoke-CssDiff -AllMappings -ThrottleLimit 8        # parseExpression を並列で呼ぶ数（既定 4、1 なら 1 件ずつ）
+Invoke-CssDiff -AllMappings -ThrottleLimit 16       # parseExpression を並列で呼ぶ数（既定 8、1 なら 1 件ずつ）
+Invoke-CssDiff -IncludeUnchanged                    # 変わらない属性の行と、変化なしのユーザーも入れる（既定では件数だけ）
 
 # 4. 反映（PUT して再開）か、5. 取り消し（退避したスキーマを PUT して再開）
 Publish-CssStaging      # -Restart でやり直して再開、-NoResume で止めたまま（「再開の方法」）
@@ -234,7 +235,7 @@ Undo-CssStaging
 | 新規作成 | 変更後だけスコープに入る |
 | スコープ外になる（削除相当） | 変更前だけスコープに入る |
 | 属性更新 | 両方でスコープに入り、評価した属性の値が変わる |
-| 変化なし | 両方でスコープに入り、値が変わらない |
+| 変化なし | 両方でスコープに入り、値が変わらない（既定では件数だけ数える。`-IncludeUnchanged` で一覧に入れる） |
 | スコープ外のまま | どちらでもスコープに入らない（件数だけ数える） |
 
 属性ごとに、変更後の値が Entra の現在値と違うか（`EntraWillChange`）も出します。
@@ -245,6 +246,7 @@ Undo-CssStaging
 Primer のトークンとアイコンも埋め込む。OS の設定がダークならダークで表示し、印刷はいつもライト）。
 分類ごとの件数（押すと絞り込む）、ルールの変更（式の前後、OU とスコープフィルターの行ごとの差分）、属性ごとの件数、
 ユーザーの一覧（検索、分類・属性・Entra で変わるかでの絞り込み、行を開くと属性ごとの前後と Entra の現在値）を出します。
+ユーザーの一覧は 200 人ずつ出し、「さらに表示」で続きを出します。
 JSON から作り直すときは `Export-CssDiffReport -Path .\staging\reports\diff-*.json` を使います。
 
 ![全体実行の結果。分類ごとの件数とルールの変更](docs/screenshots/08-run.png)

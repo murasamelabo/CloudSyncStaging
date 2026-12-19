@@ -119,7 +119,7 @@ add `-UseDeviceCode` to sign in with a device code. Tokens are kept only in memo
 Import-Module ./src/CloudSyncStaging/CloudSyncStaging.psd1
 Start-CssWebUI -TenantId <tenant ID> -ClientId <app ID>                # Signs in and opens the Web UI in the default browser
 Start-CssWebUI -AdSnapshotPath .\ad-snapshot.json                      # After Connect-CssGraph. When AD can't be reached
-Start-CssWebUI -ThrottleLimit 8                                        # Number of parallel parseExpression calls in Single-user test and Full run (default 4)
+Start-CssWebUI -ThrottleLimit 16                                       # Number of parallel parseExpression calls in Single-user test and Full run (default 8)
 ```
 
 | Screen | What you can do |
@@ -127,7 +127,7 @@ Start-CssWebUI -ThrottleLimit 8                                        # Number 
 | Top bar (shared by all tabs) | Sync job status (Active or Paused, Last run, Quarantine), time since the job was paused ("Paused for"; red after 1 hour), and staging status. "Start staging", "Publish and resume", "Undo and resume", "Pause", "Resume" |
 | Expression editor | Mapping list and expression editing. When you stop typing, it shows the result before the change, the result of the expression you are editing, and the current value in Entra side by side for a sample user. Saving puts the expression in both users and inetOrgPersons in the proposed schema (`schema-proposed.json`). The Expression builder lets you build an expression by choosing functions. You can also import and export the proposed schema as JSON |
 | Single-user test | For one user: scope, matching, before and after values of each attribute, and the current value in Entra |
-| Full run | Evaluates everyone who could be in scope, shows progress, and opens the HTML report in the page (it also creates JSON and CSV) |
+| Full run | Evaluates everyone who could be in scope, shows progress, and opens the HTML report in the page (it also creates JSON and CSV). Select "Include unchanged attributes and users" to also put unchanged attribute rows and users with no change in the report |
 
 - Publishing and undoing run after you review the change (expressions before and after, OUs, scoping filters) in a confirmation dialog and choose how to resume ("Resume (start)", "Restart from scratch (restart)", "Don't resume (stay paused)").
   The bottom of the dialog shows whether the operation writes to Graph
@@ -216,7 +216,8 @@ Compare-CssSchema
 Test-CssUser -Identity cs-user01            # One user. -AllMappings for all mappings
 Invoke-CssDiff                              # Everyone who could be in scope. HTML, JSON, and CSV go to staging/reports
 Invoke-CssDiff -AdSnapshotPath .\ad-snapshot.json   # When AD can't be reached
-Invoke-CssDiff -AllMappings -ThrottleLimit 8        # Number of parallel parseExpression calls (default 4; 1 means one at a time)
+Invoke-CssDiff -AllMappings -ThrottleLimit 16       # Number of parallel parseExpression calls (default 8; 1 means one at a time)
+Invoke-CssDiff -IncludeUnchanged                    # Also include unchanged attribute rows and users with no change (by default they are only counted)
 
 # 4. Publish (PUT and resume) or 5. undo (PUT the backed-up schema and resume)
 Publish-CssStaging      # -Restart to restart from scratch, -NoResume to stay paused (see "How to resume")
@@ -234,7 +235,7 @@ When a 429 is returned, the tool waits as Retry-After says and calls again.
 | Create | In scope only after the change |
 | Leaves scope (treated as delete) | In scope only before the change |
 | Attribute update | In scope both before and after, and the value of an evaluated attribute changes |
-| No change | In scope both before and after, and the values do not change |
+| No change | In scope both before and after, and the values do not change (only counted by default; `-IncludeUnchanged` lists them) |
 | Stays out of scope | Out of scope both before and after (only counted) |
 
 For each attribute, the tool also shows whether the proposed value differs from the current value in Entra (`EntraWillChange`).
@@ -245,6 +246,7 @@ For each attribute, the tool also shows whether the proposed value differs from 
 The Primer tokens and icons are embedded too. It displays in dark mode if the OS setting is dark, and always prints in light mode).
 It shows the counts by category (select one to filter), the rule changes (expressions before and after, and line-by-line diffs of OUs and scoping filters), the counts by attribute,
 and the user list (search; filters by category, attribute, and whether the value changes in Entra; expand a row to see the before and after values of each attribute and the current value in Entra).
+The user list shows 200 users at a time; select "Show more" to see the rest.
 To rebuild it from JSON, use `Export-CssDiffReport -Path .\staging\reports\diff-*.json`.
 
 ![The Full run result: counts by category and rule changes](docs/screenshots/en/08-run.png)

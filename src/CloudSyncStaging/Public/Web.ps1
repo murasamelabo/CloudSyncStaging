@@ -28,8 +28,8 @@ function Start-CssWebUI {
         待ち受けるポート。0（既定）なら空いているポートを使う
         The port to listen on. 0 (the default) uses a free port.
     .PARAMETER ThrottleLimit
-        単体テストと全体実行で、parseExpression を並列で呼ぶ数（既定 4。1 なら 1 件ずつ）
-        How many parseExpression calls run in parallel in the single-user test and full run (default 4; 1 runs them one at a time).
+        単体テストと全体実行で、parseExpression を並列で呼ぶ数（既定 8。1 なら 1 件ずつ）
+        How many parseExpression calls run in parallel in the single-user test and full run (default 8; 1 runs them one at a time).
     .PARAMETER UseDeviceCode
         -TenantId と -ClientId でサインインするときに、ブラウザーではなくデバイスコードを使う
         When signing in with -TenantId and -ClientId, uses a device code instead of a browser.

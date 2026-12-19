@@ -170,11 +170,62 @@ function Get-CssWebRequiredAttribute {
     @($names)
 }
 
+function Get-CssWebAdIndex {
+    <#
+        AD のユーザーの索引（読み直すまで使い回す）。
+        Entries: sAMAccountName の順に並べた一覧（検索用の文字列つき）。
+        ById: DN、sAMAccountName、UPN から引く表。値は、1 人ならそのユーザー、2 人以上なら List
+        人数が多いと、要求のたびに全員を調べるのは遅いので、一度だけ作る
+    #>
+    param([Parameter(Mandatory)]$AdCache)
+    if ($AdCache.PSObject.Properties['Index'] -and $AdCache.Index) { return $AdCache.Index }
+    $entries = [System.Collections.Generic.List[object]]::new()
+    $byId = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
+    # 人数が多いので、関数を呼ばずに値を読み、表へ入れる（5 万人で 1 人 0.2 ms かかっていた）
+    foreach ($o in $AdCache.Objects) {
+        $attrs = $o.Attributes
+        $fast = $false
+        if ($attrs -is [System.Collections.IDictionary]) {
+            # キーの大文字小文字を区別しない表なら、直接引く
+            $fast = $true
+            foreach ($k in $attrs.Keys) { $fast = $attrs.Contains("$k".ToUpperInvariant()) -and $attrs.Contains("$k".ToLowerInvariant()); break }
+        }
+        if ($fast) {
+            $sams = @(foreach ($x in @($attrs['sAMAccountName'])) { if ($null -ne $x -and "$x" -ne '') { "$x" } })
+            $upns = @(foreach ($x in @($attrs['userPrincipalName'])) { if ($null -ne $x -and "$x" -ne '') { "$x" } })
+            $dn = @(foreach ($x in @($attrs['displayName'])) { if ($null -ne $x -and "$x" -ne '') { "$x" } })[0]
+        }
+        else {
+            $sams = @(Get-CssAdValue $o 'sAMAccountName')
+            $upns = @(Get-CssAdValue $o 'userPrincipalName')
+            $dn = @(Get-CssAdValue $o 'displayName')[0]
+        }
+        $sam = $sams[0]
+        $upn = $upns[0]
+        $entries.Add([pscustomobject]@{ Sam = $sam; Upn = $upn; DisplayName = $dn; Dn = $o.DistinguishedName; Text = "$sam`n$upn`n$dn`n$($o.DistinguishedName)".ToLowerInvariant(); Object = $o })
+        foreach ($k in @($o.DistinguishedName) + $sams + $upns) {
+            if (-not $k) { continue }
+            if (-not $byId.ContainsKey($k)) { $byId[$k] = $o; continue }
+            $e = $byId[$k]
+            if ($e -is [System.Collections.Generic.List[object]]) { if (-not $e.Contains($o)) { $e.Add($o) } }
+            elseif (-not [object]::ReferenceEquals($e, $o)) { $byId[$k] = [System.Collections.Generic.List[object]]@($e, $o) }
+        }
+    }
+    # sAMAccountName の順に並べる（並べ替えは .NET で行う）
+    $items = $entries.ToArray()
+    $keys = [string[]]::new($items.Count)
+    for ($i = 0; $i -lt $items.Count; $i++) { $keys[$i] = "$($items[$i].Sam)" }
+    [Array]::Sort($keys, $items, [StringComparer]::OrdinalIgnoreCase)
+    $index = [pscustomobject]@{ Entries = $items; ById = $byId }
+    $AdCache | Add-Member -NotePropertyName Index -NotePropertyValue $index -Force
+    $index
+}
+
 function Find-CssWebAdObject {
-    param($Objects, [Parameter(Mandatory)][string]$Identity)
-    $hit = @($Objects | Where-Object {
-            $_.DistinguishedName -ieq $Identity -or (@(Get-CssAdValue $_ 'sAMAccountName') -icontains $Identity) -or (@(Get-CssAdValue $_ 'userPrincipalName') -icontains $Identity)
-        })
+    <# DN、sAMAccountName、UPN でユーザーを 1 人探す（AD のキャッシュの索引を使う） #>
+    param([Parameter(Mandatory)]$AdCache, [Parameter(Mandatory)][string]$Identity)
+    $byId = (Get-CssWebAdIndex $AdCache).ById
+    $hit = @(if ($byId.ContainsKey($Identity)) { $byId[$Identity] })
     if ($hit.Count -eq 0) { throw (Get-CssText "AD にユーザー $Identity が見つかりません" "User $Identity wasn't found in AD") }
     if ($hit.Count -gt 1) { throw (Get-CssText "AD にユーザー $Identity が $($hit.Count) 件あります" "Found $($hit.Count) users matching $Identity in AD") }
     $hit[0]
@@ -318,7 +369,7 @@ function Invoke-CssWebEvaluate {
     $draft = New-CssDraftMapping -Target $Target -Expression $Expression -Template $template
     $need = @(Get-CssWebRequiredAttribute @($m.Before, $m.After)) + @($draft.Attributes)
     $ad = Get-CssWebAdObjects -Shared $Shared -Attributes $need -Models @($m.Before, $m.After)
-    $obj = Find-CssWebAdObject $ad.Objects $Identity
+    $obj = Find-CssWebAdObject $ad $Identity
     $eff = [ordered]@{}
     foreach ($k in $m.After.Effective.Keys) { $eff[$k] = $m.After.Effective[$k] }
     $eff[$Target] = $draft
@@ -331,8 +382,9 @@ function Invoke-CssWebEvaluate {
     try { $u = Invoke-CssUserDiff -AdObject $obj -Before $m.Before -After $afterDraft -Targets @($Target) -Domain $ad.Domain -EntraIndex $index -ScopeBefore $in -ScopeAfter $in }
     finally { Save-CssParseCache }
     $row = @($u.Attributes)[0]
-    $sb = Test-CssInScope $obj $m.Before
-    $sa = Test-CssInScope $obj $m.After
+    $pair = Test-CssInScopePair -AdObject $obj -Before $m.Before -After $m.After -SameScope (Test-CssSameScope $m.Before $m.After)
+    $sb = $pair.Before
+    $sa = $pair.After
     $missing = if ($ad.Source -eq 'snapshot') { @($draft.Attributes | Where-Object { $n = $_; -not ($ad.Attributes | Where-Object { $_ -ieq $n }) }) } else { @() }
     [ordered]@{
         target    = $Target
@@ -376,26 +428,40 @@ function Save-CssWebMapping {
 
 #region ユーザーの一覧
 function Get-CssWebUser {
-    param([Parameter(Mandatory)][hashtable]$Shared, [string]$Query, [switch]$Refresh)
+    <#
+        ユーザーの選択欄の候補。名前、UPN、表示名、DN の一部で探し、sAMAccountName の順に、スコープ内の人を先に Limit 人まで返す。
+        スコープの判定は返す候補を決めるあいだだけ行う（全員は判定しない）。matched は検索に合う人数、more は返さなかった人数
+    #>
+    param([Parameter(Mandatory)][hashtable]$Shared, [string]$Query, [switch]$Refresh, [int]$Limit = 50)
+    $Limit = [math]::Max(1, [math]::Min(200, $Limit))
     $m = Get-CssWebModels $Shared
     $ad = Get-CssWebAdObjects -Shared $Shared -Attributes (Get-CssWebRequiredAttribute @($m.Before, $m.After)) -Models @($m.Before, $m.After) -Refresh:$Refresh
-    $list = foreach ($o in $ad.Objects) {
-        $sam = @(Get-CssAdValue $o 'sAMAccountName')[0]
-        $upn = @(Get-CssAdValue $o 'userPrincipalName')[0]
-        $dn = @(Get-CssAdValue $o 'displayName')[0]
-        if ($Query -and -not (@($sam, $upn, $dn, $o.DistinguishedName) | Where-Object { $_ -and $_.IndexOf($Query, [StringComparison]::OrdinalIgnoreCase) -ge 0 })) { continue }
-        $sb = Test-CssInScope $o $m.Before
-        $sa = Test-CssInScope $o $m.After
-        [ordered]@{ sam = $sam; upn = $upn; displayName = $dn; dn = $o.DistinguishedName; before = $sb.InScope; after = $sa.InScope }
+    $index = Get-CssWebAdIndex $ad
+    $q = "$Query".Trim().ToLowerInvariant()
+    $same = Test-CssSameScope $m.Before $m.After
+    $inScope = [System.Collections.Generic.List[object]]::new()
+    $outScope = [System.Collections.Generic.List[object]]::new()
+    $matched = 0
+    $checked = 0
+    # スコープ外の人が多くても時間がかからないように、判定する人数に上限を置く
+    $maxCheck = [math]::Max(500, $Limit * 10)
+    foreach ($e in $index.Entries) {
+        if ($q -and -not $e.Text.Contains($q)) { continue }
+        $matched++
+        if ($inScope.Count -ge $Limit -or $checked -ge $maxCheck) { continue }
+        $checked++
+        $p = Test-CssInScopePair -AdObject $e.Object -Before $m.Before -After $m.After -SameScope $same
+        $row = [ordered]@{ sam = $e.Sam; upn = $e.Upn; displayName = $e.DisplayName; dn = $e.Dn; before = $p.Before.InScope; after = $p.After.InScope }
+        if ($row.before -or $row.after) { $inScope.Add($row) } elseif ($outScope.Count -lt $Limit) { $outScope.Add($row) }
     }
-    $sorted = @($list | Sort-Object @{ e = { if ($_.before -or $_.after) { 0 } else { 1 } } }, @{ e = { $_.sam } })
-    [ordered]@{ total = @($ad.Objects).Count; source = $ad.Source; users = @($sorted | Select-Object -First 300) }
+    $users = @(@($inScope) + @($outScope) | Select-Object -First $Limit)
+    [ordered]@{ total = @($ad.Objects).Count; matched = $matched; more = [math]::Max(0, $matched - $users.Count); source = $ad.Source; users = $users }
 }
 #endregion
 
 #region 単体テストと全体実行（専用のランスペースで動かす）
 function Start-CssWebJob {
-    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][ValidateSet('user', 'diff')][string]$Kind, [string]$Identity, [string[]]$Targets, [switch]$AllMappings)
+    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][ValidateSet('user', 'diff')][string]$Kind, [string]$Identity, [string[]]$Targets, [switch]$AllMappings, [switch]$IncludeUnchanged)
     $lock = $Shared.ControlLock
     [System.Threading.Monitor]::Enter($lock)
     try {
@@ -413,6 +479,7 @@ function Start-CssWebJob {
                 State       = 'running'
                 Identity    = $Identity
                 AllMappings = [bool]$AllMappings
+                IncludeUnchanged = [bool]$IncludeUnchanged
                 Targets     = @($Targets | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^[A-Za-z0-9_.-]+$' })
                 Language    = $script:CssLanguage   # 始めた要求の言語。専用のランスペースでも、この言語で文言を作る
                 StartedAt   = (Get-Date).ToString('o')
@@ -495,7 +562,7 @@ function Invoke-CssWebJobBody {
         }
         else {
             Update-CssProgress @{ Phase = (Get-CssText 'スキーマを読んでいます' 'Reading the schema') }
-            $c = Invoke-CssWebCapture { Invoke-CssDiff @common -AllMappings:$Job.AllMappings }
+            $c = Invoke-CssWebCapture { Invoke-CssDiff @common -AllMappings:$Job.AllMappings -IncludeUnchanged:([bool]$Job.IncludeUnchanged) }
             $r = $c.Output | Select-Object -Last 1
             $Job.Result = [ordered]@{
                 summary       = $r.Summary
@@ -532,6 +599,7 @@ function Get-CssWebJob {
         state       = $j.State
         identity    = $j.Identity
         allMappings = $j.AllMappings
+        includeUnchanged = [bool]$j.IncludeUnchanged
         targets     = @($j.Targets)
         startedAt   = $j.StartedAt
         endedAt     = $j.EndedAt
@@ -736,7 +804,7 @@ function Invoke-CssWebApi {
         $body = switch ("$Method $Name") {
             'GET status' { Get-CssWebStatus $Shared }
             'GET mappings' { Get-CssWebMapping $Shared }
-            'GET users' { Get-CssWebUser $Shared -Query (& $arg 'q') -Refresh:("$(& $arg 'refresh')" -eq '1') }
+            'GET users' { $lim = 0; if (-not [int]::TryParse("$(& $arg 'limit')", [ref]$lim)) { $lim = 50 }; Get-CssWebUser $Shared -Query (& $arg 'q') -Refresh:("$(& $arg 'refresh')" -eq '1') -Limit $lim }
             'GET plan' { Get-CssWebPlan $Shared -Action (& $arg 'action') }
             'GET job' { Get-CssWebJob $Shared }
             'GET schema-export' { Get-CssWebSchemaExport $Shared -Which (& $arg 'which') }
@@ -744,7 +812,7 @@ function Invoke-CssWebApi {
             'POST mapping-save' { (Invoke-CssWebCapture { Save-CssWebMapping $Shared -Target (& $arg 'target') -Expression (& $arg 'expression') }).Output | Select-Object -Last 1 }
             'POST mapping-revert' { (Invoke-CssWebCapture { Save-CssWebMapping $Shared -Target (& $arg 'target') -Revert }).Output | Select-Object -Last 1 }
             'POST schema-import' { (Invoke-CssWebCapture { Invoke-CssWebSchemaImport $Shared -Source (& $arg 'source') -Json "$(& $arg 'json')" -FileName "$(& $arg 'fileName')" -Apply:([bool](& $arg 'apply')) }).Output | Select-Object -Last 1 }
-            'POST job-start' { Start-CssWebJob $Shared -Kind (& $arg 'kind') -Identity (& $arg 'identity') -Targets @(& $arg 'targets') -AllMappings:([bool](& $arg 'allMappings')) }
+            'POST job-start' { Start-CssWebJob $Shared -Kind (& $arg 'kind') -Identity (& $arg 'identity') -Targets @(& $arg 'targets') -AllMappings:([bool](& $arg 'allMappings')) -IncludeUnchanged:([bool](& $arg 'includeUnchanged')) }
             'POST control' { Invoke-CssWebControl $Shared -Action (& $arg 'action') -Resume "$(& $arg 'resume')" }
             'POST shutdown' { [ordered]@{ ok = $true } }
             default { return @{ Status = 404; Body = [ordered]@{ ok = $false; error = (Get-CssText "API がありません: $Method $Name" "No such API: $Method $Name") }; Shutdown = $false } }

@@ -61,7 +61,11 @@ body.embedded .rp-head { display: none; }
   const changes = Array.isArray(D.SchemaChanges) ? D.SchemaChanges : (D.SchemaChanges ? [D.SchemaChanges] : []);
   const warnings = V.arr(D.Warnings);
   const attrSummary = Array.isArray(S.Attributes) ? S.Attributes : (S.Attributes ? [S.Attributes] : []);
-  const st = { q: '', cats: new Set(), attr: '', entra: false, errors: false, all: !D.AllMappings, open: new Set() };
+  // 変わらない属性の行と、変化なしのユーザーを除いて作ったレポートか（Invoke-CssDiff を -IncludeUnchanged なしで動かしたとき）
+  const omitted = !!D.UnchangedOmitted;
+  // 一覧は PAGE 人ずつ出す（人数が多いと、全員を一度に描くのに時間がかかる）
+  const PAGE = 200;
+  const st = { q: '', cats: new Set(), attr: '', entra: false, errors: false, all: !D.AllMappings && !omitted, open: new Set(), limit: PAGE };
   const entraCount = users.filter((u) => V.arr(u.EntraChanges).length).length;
   const leaf = (p) => String(p || '').split(/[\\/]/).pop();
   const afterSource = {
@@ -133,9 +137,11 @@ body.embedded .rp-head { display: none; }
           <select id="attr" title="${esc(L('属性で絞る', 'Filter by attribute'))}">${attrOpts}</select>
           ${D.EntraCompared ? `<label class="check"><input type="checkbox" id="entra"${st.entra ? ' checked' : ''}>${L('Entra の値が変わる', 'Value in Entra changes')}</label>` : ''}
           <label class="check"><input type="checkbox" id="errors"${st.errors ? ' checked' : ''}>${L('評価エラーあり', 'Has evaluation errors')}</label>
-          <label class="check"><input type="checkbox" id="all"${st.all ? ' checked' : ''}>${L('変わらない属性も表示', 'Show unchanged attributes too')}</label>
+          ${omitted ? '' : `<label class="check"><input type="checkbox" id="all"${st.all ? ' checked' : ''}>${L('変わらない属性も表示', 'Show unchanged attributes too')}</label>`}
           <span class="count" id="count"></span>
         </div></div>
+      ${omitted ? `<div class="card-body muted" style="font-size:12.5px;padding-top:0">${L('このレポートには、値の変わる属性と、変化のあるユーザーだけが入っています（変わらない属性と、変化なしのユーザーは件数だけ）。すべて入れるには、Invoke-CssDiff に -IncludeUnchanged を付けるか、Web UI の全体実行で「変わらない属性とユーザーも入れる」を選びます。',
+        'This report contains only the attributes whose values change and the users with changes (unchanged attributes and users with no change are only counted). To include everything, run Invoke-CssDiff with -IncludeUnchanged, or select "Include unchanged attributes and users" in the Full run tab of the Web UI.')}</div>` : ''}
       <table class="grid users"><thead><tr><th style="width:150px">${L('分類', 'Category')}</th><th>${L('ユーザー', 'User')}</th><th>UPN</th><th>${L('値が変わる属性', 'Attributes that change')}</th><th>${L('Entra の値が変わる属性', 'Attributes that change in Entra')}</th><th>${L('紐付け', 'Matching')}</th></tr></thead>
       <tbody id="ubody"></tbody></table></section>`;
   }
@@ -162,10 +168,19 @@ body.embedded .rp-head { display: none; }
 
   function renderUsers() {
     const list = users.filter(matches);
-    document.getElementById('count').textContent = L(`${list.length} / ${users.length} 人`, `${list.length} / ${users.length} users`);
+    const shown = list.slice(0, st.limit);
+    document.getElementById('count').textContent = shown.length < list.length
+      ? L(`${list.length} / ${users.length} 人（先頭の ${shown.length} 人を表示）`, `${list.length} / ${users.length} users (showing the first ${shown.length})`)
+      : L(`${list.length} / ${users.length} 人`, `${list.length} / ${users.length} users`);
     const body = document.getElementById('ubody');
-    if (!list.length) { body.innerHTML = `<tr><td colspan="6"><div class="empty">${users.length ? L('条件に合うユーザーはいません', 'No users match the filters') : L('一覧に出すユーザーはいません（スコープ外のままのユーザーは件数だけ数えています）', 'No users to list (users that stay out of scope are only counted)')}</div></td></tr>`; return; }
-    body.innerHTML = list.map((u) => {
+    if (!list.length) {
+      body.innerHTML = `<tr><td colspan="6"><div class="empty">${users.length ? L('条件に合うユーザーはいません', 'No users match the filters')
+        : omitted ? L('一覧に出すユーザーはいません（変化なしと、スコープ外のままのユーザーは件数だけ数えています）', 'No users to list (users with no change and users that stay out of scope are only counted)')
+          : L('一覧に出すユーザーはいません（スコープ外のままのユーザーは件数だけ数えています）', 'No users to list (users that stay out of scope are only counted)')}</div></td></tr>`;
+      return;
+    }
+    const rest = list.length - shown.length;
+    body.innerHTML = shown.map((u) => {
       const key = u.DistinguishedName;
       const open = st.open.has(key);
       return `<tr class="clickable${open ? ' open' : ''}" data-dn="${esc(key)}">
@@ -176,18 +191,20 @@ body.embedded .rp-head { display: none; }
           <td>${D.EntraCompared ? tags(u.EntraChanges, 'b-warn') : `<span class="faint">${L('比べていない', 'Not compared')}</span>`}</td>
           <td class="note">${esc(V.JOIN[u.Join] || u.Join || '')}</td>
         </tr>${open ? `<tr><td colspan="6" class="detail">${V.userDetailHtml(u, { onlyChanges: !st.all })}</td></tr>` : ''}`;
-    }).join('');
+    }).join('') + (rest > 0 ? `<tr><td colspan="6" style="text-align:center"><button class="btn" data-more="1">${L(`さらに ${Math.min(PAGE, rest)} 人を表示（残り ${rest} 人）`, `Show ${Math.min(PAGE, rest)} more (${rest} remaining)`)}</button></td></tr>` : '');
   }
 
   function render() {
+    st.limit = PAGE;
     app.innerHTML = header() + tiles() + changeSection() + warnSection() + attrSection() + userSection() +
       `<p class="footer">${L('このレポートには AD と Entra のユーザーの属性値が入っています。共有するときは注意してください。CloudSyncStaging で作成。', 'This report contains attribute values of users in AD and Entra. Take care when you share it. Created with CloudSyncStaging.')}</p>`;
     renderUsers();
   }
 
   app.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-cat],[data-entra],[data-chip],[data-attr],[data-dn]');
+    const t = e.target.closest('[data-cat],[data-entra],[data-chip],[data-attr],[data-dn],[data-more]');
     if (!t) return;
+    if (t.dataset.more) { st.limit += PAGE; renderUsers(); return; }
     if (t.dataset.cat || t.dataset.chip) {
       const c = t.dataset.cat || t.dataset.chip;
       if (t.dataset.cat) { st.cats = st.cats.has(c) && st.cats.size === 1 ? new Set() : new Set([c]); }
@@ -205,14 +222,19 @@ body.embedded .rp-head { display: none; }
       renderUsers();
     }
   });
+  // 検索は、入力が止まってから絞る（人数が多いと、1 文字ごとに絞ると重い）
+  let qTimer = null;
   app.addEventListener('input', (e) => {
-    if (e.target.id === 'q') { st.q = e.target.value; renderUsers(); }
+    if (e.target.id !== 'q') return;
+    const v = e.target.value;
+    clearTimeout(qTimer);
+    qTimer = setTimeout(() => { st.q = v; st.limit = PAGE; renderUsers(); }, users.length > 2000 ? 250 : 0);
   });
   app.addEventListener('change', (e) => {
     const id = e.target.id;
     if (id === 'attr') { st.attr = e.target.value; render(); }
     else if (id === 'entra') { st.entra = e.target.checked; render(); }
-    else if (id === 'errors') { st.errors = e.target.checked; renderUsers(); }
+    else if (id === 'errors') { st.errors = e.target.checked; st.limit = PAGE; renderUsers(); }
     else if (id === 'all') { st.all = e.target.checked; renderUsers(); }
   });
   render();

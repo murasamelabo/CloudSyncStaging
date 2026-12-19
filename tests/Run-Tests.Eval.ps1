@@ -15,7 +15,8 @@ function Get-TInfoText([object[]]$Records) {
 
 Test-It '差分: 英語では分類、注記、理由、警告が英語になり、結果と JSON に Language が入る（コードは変わらない）' {
     InModule { param($fake) $script:CssParseInvoker = $fake } $script:TFakeParse
-    $p = @{ BeforeSchemaPath = $beforePath; AfterSchemaPath = $afterPath; AdSnapshotPath = $snapPath; Target = 'UserPrincipalName'; WarningAction = 'SilentlyContinue' }
+    # 変わらない行（Title と UPN）の注記も確かめるので、-IncludeUnchanged ですべての行を入れる
+    $p = @{ BeforeSchemaPath = $beforePath; AfterSchemaPath = $afterPath; AdSnapshotPath = $snapPath; Target = 'UserPrincipalName'; IncludeUnchanged = $true; WarningAction = 'SilentlyContinue' }
     $ja = Invoke-CssDiff @p -WorkspacePath (Join-Path $tmp 'diff-lang-ja') 6>$null
     try {
         Set-CssLanguage en

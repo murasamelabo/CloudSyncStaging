@@ -12,7 +12,8 @@ $script:CssParseCacheDirty = $false
 $script:CssParseStats = @{ Api = 0; Cache = 0; Local = 0; ApiMs = 0 }
 $script:CssParsePrefetched = $null
 $script:CssModuleManifest = Join-Path (Split-Path $PSScriptRoot -Parent) 'CloudSyncStaging.psd1'
-$script:CssDefaultThrottleLimit = 4
+# 並列の数の既定。Zava で 16 本・2,000 回続けて呼んでも 429 は出なかった（2026-12-19）
+$script:CssDefaultThrottleLimit = 8
 $script:CssNoValueMarker = '__CSS_NO_VALUE__'
 
 # 進み具合の受け皿（Web UI が使う）。ハッシュテーブルを入れると、差分の評価がそこに進み具合を書く
