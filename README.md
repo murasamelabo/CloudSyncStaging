@@ -11,7 +11,6 @@ Microsoft Entra Cloud Sync には、Microsoft Entra Connect Sync のステージ
   スコープと上限の点検、Connect Sync からの移行前の突き合わせもできる（「[スコープと上限の点検、移行前の突き合わせ](#スコープと上限の点検移行前の突き合わせ)」）
 - 対象: ユーザーとグループ（グループは「[グループ](#グループ)」。連絡先は対象外）
 - 試す環境の作り方とデモの手順: [demo/README.md](demo/README.md)
-- ブログ記事（下書き）: [docs/blog/article.md](docs/blog/article.md)。手順ごとのスクリーンショットと動画は [docs/blog](docs/blog/README.md)
 
 ![Web UI。上の帯に同期ジョブとステージングの状態、下に式エディター](docs/screenshots/03-staging.png)
 

@@ -5,3 +5,6 @@ staging/
 demo/staging-demo/
 demo/staging-shots/
 demo/shots/
+
+# ブログ記事の下書きと画像、動画（手元にだけ置く）
+docs/blog/

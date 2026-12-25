@@ -11,7 +11,6 @@ While you check, the sync job stays paused. When you finish checking, you publis
   It can also check the scope against limits and compare before a migration from Connect Sync ("[Scope and limits checks, pre-migration comparison](#scope-and-limits-checks-pre-migration-comparison)")
 - Scope: users and groups (for groups, see "[Groups](#groups)"; contacts are not supported)
 - How to set up a test environment and the demo steps: [demo/README.md](demo/README.md) (Japanese)
-- Blog article (draft): [docs/blog/article.md](docs/blog/article.md) (Japanese). Screenshots and videos for each step are in [docs/blog](docs/blog/README.md) (Japanese)
 
 ![The Web UI. The top bar shows the sync job and staging status, with the Expression editor below](docs/screenshots/en/03-staging.png)
 
