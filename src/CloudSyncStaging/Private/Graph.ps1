@@ -10,6 +10,8 @@ $script:CssGroupScope = 'GroupMember.Read.All'
 # グループを読めるスコープ（どれかがあればよい）
 $script:CssGroupReadScopes = @('GroupMember.Read.All', 'Group.Read.All', 'Group.ReadWrite.All', 'Directory.Read.All', 'Directory.ReadWrite.All')
 $script:CssMaxRetry = 5
+# $filter の in に入れられる値の数（Graph の上限）
+$script:CssGraphInLimit = 15
 
 # 接続の状態。トークンは SecureString で持ち、表示もファイル出力もしない
 $script:CssConnection = $null
@@ -180,6 +182,28 @@ function Invoke-CssGraphPagedGet {
         @($res.Body.value)
         $link = if ($res.Body.PSObject.Properties['@odata.nextLink']) { $res.Body.'@odata.nextLink' } else { $null }
         $next = if ($link) { $link -replace '^https://graph\.microsoft\.com', '' } else { $null }
+    }
+}
+
+function Invoke-CssGraphLookup {
+    <#
+    .SYNOPSIS
+        属性の値の一覧で、ユーザーかグループを探して返す（読み取りだけ）。
+        値を 15 個ずつ $filter の in にまとめて問い合わせる。1 つずつ順に問い合わせると、人数に比例して時間がかかる（50 人で 12〜22 秒）。
+        15 は Graph の上限（Learn の既知の問題: in は、フィルターの中の式が 15 個まで）
+    #>
+    param(
+        [Parameter(Mandatory)][ValidateSet('users', 'groups')][string]$Resource,
+        [Parameter(Mandatory)][string]$Property,
+        [string[]]$Values,
+        [Parameter(Mandatory)][string]$Select,
+        [string]$What
+    )
+    $list = @($Values | Where-Object { $_ })
+    for ($i = 0; $i -lt $list.Count; $i += $script:CssGraphInLimit) {
+        $quoted = @($list[$i..([math]::Min($i + $script:CssGraphInLimit, $list.Count) - 1)] | ForEach-Object { "'$($_ -replace "'", "''")'" })
+        $filter = if ($quoted.Count -eq 1) { "$Property eq $($quoted[0])" } else { "$Property in ($($quoted -join ','))" }
+        Invoke-CssGraphPagedGet -Path "/v1.0/${Resource}?`$filter=$([uri]::EscapeDataString($filter))&`$select=$Select" -What $What
     }
 }
 

@@ -404,6 +404,61 @@ Test-It '値の比べ方（空と値なし、真偽値、複数値の順序）' 
         Assert-True (-not (Test-CssValueEqual @('a') @('a', 'b'))) '数の違い'
     }
 }
+Test-It 'Entra の現在値は、15 個ずつまとめて問い合わせる（ユーザーのソースアンカーと UPN、グループの SID）' {
+    InModule {
+        $savedGet = ${function:Invoke-CssGraphPagedGet}
+        $savedConn = $script:CssConnection
+        $script:TPaths = [System.Collections.Generic.List[string]]::new()
+        # Graph の代わり: フィルターの値のうち、x で始まるもの以外は「見つかった」として返す
+        function script:Invoke-CssGraphPagedGet {
+            param([string]$Path, [string]$What, [switch]$Eventual)
+            $null = Test-CssGraphAllowed GET $Path
+            $f = [uri]::UnescapeDataString([regex]::Match($Path, 'filter=([^&]*)').Groups[1].Value)
+            $script:TPaths.Add($f)
+            $prop = ($f -split ' ')[0]
+            foreach ($m in [regex]::Matches($f, "'((?:[^']|'')*)'")) {
+                $v = $m.Groups[1].Value -replace "''", "'"
+                if ($v -like 'x*') { continue }
+                $o = [pscustomobject]@{ id = "id-$v"; onPremisesImmutableId = $null; userPrincipalName = "upn-$v"; onPremisesSecurityIdentifier = $null }
+                $o.$prop = $v
+                $o
+            }
+        }
+        try {
+            # 32 人（15 + 15 + 2 の 3 回）。a01 の UPN はアンカーで見つかるので、UPN では探さない
+            $anchors = @(1..31 | ForEach-Object { 'a{0:d2}' -f $_ }) + 'x1'
+            $r = Get-CssEntraUserIndex -Anchors $anchors -UserPrincipalNames 'UPN-a01', "o'neil@contoso.example", 'new@contoso.example' -Mode Auto
+            Assert-Equal 'Filter' $r.Mode 'Mode'
+            Assert-Equal 31 $r.ByAnchor.Count 'アンカーで見つかった数'
+            Assert-Equal 'id-a31' $r.ByAnchor['a31'].id 'a31'
+            Assert-True (-not $r.ByAnchor.ContainsKey('x1')) '見つからない人は入らない'
+            Assert-Equal 4 $script:TPaths.Count '問い合わせの回数'
+            foreach ($f in $script:TPaths) { Assert-True ([regex]::Matches($f, "(?<=[(,])'").Count -le 15) "in の値は 15 個まで: $f" }
+            Assert-Equal "onPremisesImmutableId in ('a31','x1')" $script:TPaths[2] '端数の問い合わせ'
+            Assert-Equal "userPrincipalName in ('new@contoso.example','o''neil@contoso.example')" $script:TPaths[3] 'UPN の問い合わせ'
+            Assert-True $r.ByUpn.ContainsKey("o'neil@contoso.example") "' を含む UPN"
+
+            # 1 人だけなら eq、だれもいなければ問い合わせない
+            $script:TPaths.Clear()
+            $null = Get-CssEntraUserIndex -Anchors 'a01' -Mode Filter
+            Assert-Equal "onPremisesImmutableId eq 'a01'" ($script:TPaths -join '/') '1 人'
+            $script:TPaths.Clear()
+            $r = Get-CssEntraUserIndex -Anchors @() -Mode Filter
+            Assert-Equal 0 ($script:TPaths.Count + $r.ByAnchor.Count) '0 人'
+
+            # グループ
+            $script:CssConnection = [pscustomobject]@{ GrantedScopes = @('GroupMember.Read.All') }
+            $r = Get-CssEntraGroupIndex -Sids @(1..16 | ForEach-Object { 'S-1-5-21-1-2-3-{0}' -f (1000 + $_) }) -Mode Auto
+            Assert-Equal 16 $r.ByAnchor.Count 'SID で見つかった数'
+            Assert-Equal 2 $script:TPaths.Count 'グループの問い合わせの回数'
+            Assert-Equal "onPremisesSecurityIdentifier eq 'S-1-5-21-1-2-3-1016'" $script:TPaths[1] '残りの 1 個'
+        }
+        finally {
+            Set-Item -Path function:script:Invoke-CssGraphPagedGet -Value $savedGet
+            $script:CssConnection = $savedConn
+        }
+    }
+}
 #endregion
 
 #region 差分

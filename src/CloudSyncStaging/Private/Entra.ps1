@@ -61,7 +61,7 @@ function Get-CssEntraUserIndex {
     <#
     .SYNOPSIS
         ソースアンカー（onPremisesImmutableId）で Entra のユーザーを引ける表を作る。
-        Mode=Filter: アンカーごとに $filter で 1 回ずつ問い合わせる（少ないとき）
+        Mode=Filter: アンカーを 15 個ずつまとめて $filter で問い合わせる（少ないとき）
         Mode=All: ユーザーを全部ページングで読む（多いとき）
         UPN の表（ソフトマッチの手がかり）も作る
     #>
@@ -77,22 +77,18 @@ function Get-CssEntraUserIndex {
         if ($u.onPremisesImmutableId) { $byAnchor[$u.onPremisesImmutableId] = $u }
         if ($u.userPrincipalName) { $byUpn[$u.userPrincipalName.ToLowerInvariant()] = $u }
     }
+    $what = Get-CssText 'Entra のユーザーの取得' 'Getting Entra users'
     $all = $null
     if ($Mode -eq 'All') {
         # 全員の一覧も持つ（移行前の突き合わせで、同期しているのにスコープに入らない人を探す）
         $all = [System.Collections.Generic.List[object]]::new()
-        foreach ($u in (Invoke-CssGraphPagedGet -Path "/v1.0/users?`$select=$select&`$top=999" -What (Get-CssText 'Entra のユーザーの取得' 'Getting Entra users'))) { & $add $u; $all.Add($u) }
+        foreach ($u in (Invoke-CssGraphPagedGet -Path "/v1.0/users?`$select=$select&`$top=999" -What $what)) { & $add $u; $all.Add($u) }
     }
     else {
-        foreach ($a in $anchorList) {
-            $q = [uri]::EscapeDataString("onPremisesImmutableId eq '$($a -replace "'", "''")'")
-            foreach ($u in (Invoke-CssGraphPagedGet -Path "/v1.0/users?`$filter=$q&`$select=$select" -What (Get-CssText 'Entra のユーザーの取得' 'Getting Entra users'))) { & $add $u }
-        }
-        foreach ($n in $upnList) {
-            if ($byUpn.ContainsKey($n.ToLowerInvariant())) { continue }
-            $q = [uri]::EscapeDataString("userPrincipalName eq '$($n -replace "'", "''")'")
-            foreach ($u in (Invoke-CssGraphPagedGet -Path "/v1.0/users?`$filter=$q&`$select=$select" -What (Get-CssText 'Entra のユーザーの取得' 'Getting Entra users'))) { & $add $u }
-        }
+        foreach ($u in (Invoke-CssGraphLookup -Resource users -Property onPremisesImmutableId -Values $anchorList -Select $select -What $what)) { & $add $u }
+        # ソースアンカーで見つかった人の UPN は、問い合わせない
+        $restUpns = @($upnList | Where-Object { -not $byUpn.ContainsKey($_.ToLowerInvariant()) })
+        foreach ($u in (Invoke-CssGraphLookup -Resource users -Property userPrincipalName -Values $restUpns -Select $select -What $what)) { & $add $u }
     }
     [pscustomobject]@{ Kind = 'User'; ByAnchor = $byAnchor; ByUpn = $byUpn; Mode = $Mode; All = $(if ($all) { $all.ToArray() } else { $null }) }
 }

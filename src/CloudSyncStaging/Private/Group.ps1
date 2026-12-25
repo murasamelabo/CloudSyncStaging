@@ -55,7 +55,7 @@ function Get-CssEntraGroupIndex {
     <#
     .SYNOPSIS
         SID（onPremisesSecurityIdentifier）で Entra のグループを引ける表を作る。ByAnchor のキーは SID。
-        Mode=Filter: SID ごとに $filter で 1 回ずつ問い合わせる（少ないとき）
+        Mode=Filter: SID を 15 個ずつまとめて $filter で問い合わせる（少ないとき）
         Mode=All: グループを全部ページングで読む（多いとき。移行前の突き合わせ）
     #>
     param([string[]]$Sids, [ValidateSet('Auto', 'Filter', 'All')][string]$Mode = 'Auto')
@@ -74,10 +74,7 @@ function Get-CssEntraGroupIndex {
         }
     }
     else {
-        foreach ($s in $list) {
-            $q = [uri]::EscapeDataString("onPremisesSecurityIdentifier eq '$($s -replace "'", "''")'")
-            foreach ($g in (Invoke-CssGraphPagedGet -Path "/v1.0/groups?`$filter=$q&`$select=$select" -What $what)) { $bySid[$g.onPremisesSecurityIdentifier] = $g }
-        }
+        foreach ($g in (Invoke-CssGraphLookup -Resource groups -Property onPremisesSecurityIdentifier -Values $list -Select $select -What $what)) { $bySid[$g.onPremisesSecurityIdentifier] = $g }
     }
     $script:CssEntraMemberCache = @{}
     [pscustomobject]@{ Kind = 'Group'; ByAnchor = $bySid; ByUpn = @{}; Mode = $Mode; All = $(if ($all) { $all.ToArray() } else { $null }) }
