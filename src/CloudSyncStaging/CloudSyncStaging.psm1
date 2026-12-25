@@ -1,7 +1,7 @@
 #Requires -Version 7.5
 # CloudSyncStaging: Entra Cloud Sync の疑似ステージングモード（CLI のコア）
 #
-# 守ること（CLAUDE.md の「守ること」と同じ）
+# 守ること
 # - AD は読み取りだけ
 # - Graph の呼び出しは Private/Graph.ps1 の許可リストにあるものだけ。書き込みは同期ジョブの pause・start・
 #   restart（resetScope は空）とスキーマの PUT だけ。スキーマの PUT の前には必ず現行のスキーマを退避する

@@ -19,7 +19,7 @@
 | 10-publish-dialog.png | 反映の確認ダイアログ（式の前後、再開の方法） |
 | 11-undo-dialog.png | 取り消しの確認ダイアログ |
 
-画面には、検証テナントの構成名（ドメイン名）と、ダイアログには同期ジョブの ID（テナント ID を含む）が出ています。
-記事などに載せるときは、必要に応じて隠してください。
+画面には、検証テナントの構成名（ドメイン名）が出ています。ダイアログに出る同期ジョブの ID は、テナント ID を含むので塗りつぶしています。
+撮り直したときは、公開する前に同じように隠してください。
 
-Screenshots of the Web UI taken with `demo/Capture-Screenshots.mjs` in a test tenant. This folder has the Japanese UI, and the `en` folder has the English UI (taken with the environment variable `CSS_SHOT_LANG=en`; the file names are the same).
+Screenshots of the Web UI taken with `demo/Capture-Screenshots.mjs` in a test tenant. This folder has the Japanese UI, and the `en` folder has the English UI (taken with the environment variable `CSS_SHOT_LANG=en`; the file names are the same). The sync job ID in the dialogs contains the tenant ID, so it is masked.

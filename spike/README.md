@@ -280,7 +280,7 @@ Synchronization.Read.All、Application.Read.All、Synchronization.ReadWrite.All�
 - PUT するスキーマは GET したものから `@odata.*` のキーを除いたもの（id、version、synchronizationRules、directories）。
   version は GET したときの値のまま送って通った。PUT のたびに version は新しい値になる
 - 停止したままにすると、その間の AD の変更（ルールと関係ないものも）は Entra に流れない。
-  停止からの経過時間を画面に出すという設計（CLAUDE.md）は、この点からも要る
+  停止からの経過時間を画面に出すという設計は、この点からも要る
 
 ### 2026-12-18 検証テナント Zava（評価できない式、並列化、ポータルでの編集）
 

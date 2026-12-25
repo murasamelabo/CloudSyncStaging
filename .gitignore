@@ -8,3 +8,6 @@ demo/shots/
 
 # ブログ記事の下書きと画像、動画（手元にだけ置く）
 docs/blog/
+
+# 開発の記録と Claude への指示（手元にだけ置く）
+CLAUDE.md
