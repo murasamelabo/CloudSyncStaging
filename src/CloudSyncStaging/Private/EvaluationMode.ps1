@@ -2,12 +2,12 @@
 #
 # - Api: キャッシュにない式と入力の組み合わせを、すべて parseExpression で評価する（今までと同じ）。
 #   呼ぶ回数が多いときは、見込みの時間を出し、対象を OU で絞るか、Sample か Simulate を使うよう勧める
-# - Sample: すべてをローカルで評価（シミュレーション）し、式ごとに入力の形の違うものを選んで parseExpression でも評価する（標本）。
-#   標本がすべて一致した式は、残りをシミュレーションの値にする。1 つでも違えば、その式はすべて parseExpression で評価する
-# - Simulate: シミュレーションの値を使う。式ごとに少しだけ parseExpression で検算し（既定 5 件。0 なら API を呼ばない）、
+# - Sample: すべてをローカルで評価（シミュレーション）し、式ごとに入力の形の違うものを選んで parseExpression でも評価する（サンプル）。
+#   サンプルがすべて一致した式は、残りをシミュレーションの値にする。1 つでも違えば、その式はすべて parseExpression で評価する
+# - Simulate: シミュレーションの値を使う。式ごとに少しだけ parseExpression でも評価して確かめ（既定 5 件。0 なら API を呼ばない）、
 #   違ったものは parseExpression の値を使い、その式を警告する
 # どのモードでも、シミュレーションできない式と入力（確かめていない関数など）は parseExpression で評価する。
-# 保存した parseExpression の結果（キャッシュ）があれば、シミュレーションより優先して使い、シミュレーションの検算にも使う（API を呼ばない）
+# 保存した parseExpression の結果（キャッシュ）があれば、シミュレーションより優先して使い、シミュレーションの結果を確かめるのにも使う（API を呼ばない）
 
 $script:CssSimTable = $null   # キャッシュのキー → シミュレーションの結果（差分の評価のあいだだけ持つ）
 # 並列の本数ごとの parseExpression の速さ（回/秒）。2026-12-19 に Zava で測った値で、見込みの時間に使う（テナントや時間で変わる）
@@ -43,7 +43,7 @@ function Test-CssParseOffline {
 }
 
 function Get-CssSimExpressionInfo {
-    <# 式の中の属性名と文字列の定数（標本の層を分けるのに使う） #>
+    <# 式の中の属性名と文字列の定数（サンプルの層を分けるのに使う） #>
     param([string]$Expression)
     $consts = @([regex]::Matches($Expression, '"((?:[^"\\]|\\.)*)"') | ForEach-Object { $_.Groups[1].Value -replace '\\(["\\])', '$1' } |
         Where-Object { $_ -and $_ -ne $script:CssNoValueMarker } | Sort-Object -Unique)
@@ -73,7 +73,7 @@ function Get-CssSimValueShape {
 function Get-CssSimSignature {
     <#
     .SYNOPSIS
-        標本の層。IIF、Switch、Coalesce の通り方、結果の形、入力の属性ごとの形（ない、値の数、長さ、空白、英数字以外、式の定数との関係）
+        サンプルの層。IIF、Switch、Coalesce の通り方、結果の形、入力の属性ごとの形（ない、値の数、長さ、空白、英数字以外、式の定数との関係）
     #>
     param($Request, $Simulated, $Info)
     $parts = [System.Collections.Generic.List[string]]::new()
@@ -95,7 +95,7 @@ function Get-CssSimSignature {
 function Select-CssSimSample {
     <#
     .SYNOPSIS
-        層ごとに散らして、標本を選ぶ。まず通り方（IIF などの分かれ方）ごとに 1 件、次に層ごとに 1 件、その後は層を順に回る。
+        層ごとに散らして、サンプルを選ぶ。まず通り方（IIF などの分かれ方）ごとに 1 件、次に層ごとに 1 件、その後は層を順に回る。
         同じ層では、保存した結果（キャッシュ）があるものを先にする（API を呼ばずに確かめられる）
     #>
     param([object[]]$Items, [int]$Size)
@@ -164,7 +164,7 @@ function Invoke-CssEvaluationPlan {
     )
     if ($SampleSize -lt 0) { $SampleSize = if ($Mode -eq 'Api') { 0 } else { $script:CssDefaultSampleSize[$Mode] } }
     $offline = Test-CssParseOffline
-    if ($Mode -eq 'Sample' -and $offline) { throw (Get-CssText '標本を parseExpression で確かめる（-EvaluationMode Sample）には、Connect-CssGraph でのサインインが要ります' 'Checking samples with parseExpression (-EvaluationMode Sample) needs a sign-in with Connect-CssGraph') }
+    if ($Mode -eq 'Sample' -and $offline) { throw (Get-CssText 'サンプルを parseExpression で確かめる（-EvaluationMode Sample）には、Connect-CssGraph でのサインインが要ります' 'Checking samples with parseExpression (-EvaluationMode Sample) needs a sign-in with Connect-CssGraph') }
     if ($Mode -eq 'Sample' -and $SampleSize -lt 1) { throw (Get-CssText '-EvaluationMode Sample では、-SampleSize を 1 以上にしてください' 'With -EvaluationMode Sample, set -SampleSize to 1 or more') }
     $script:CssParsePrefetched = [System.Collections.Generic.HashSet[string]]::new()
     $script:CssSimTable = $null
@@ -194,7 +194,7 @@ function Invoke-CssEvaluationPlan {
         $todo = @($unique.Values | Where-Object { -not $script:CssParseCache.ContainsKey($_.Key) })
         $estimate = $todo.Count / $rate
         if ($todo.Count -ge $script:CssApiWarnCalls) {
-            Add-CssEvaluationWarning $warns (Get-CssText "parseExpression を $(Format-CssCount $todo.Count) 回呼びます（保存した結果にない式と入力の組み合わせ）。並列 $ThrottleLimit 本で$(Format-CssDuration $estimate)かかる見込みです（検証テナントで測った $([math]::Round($rate, 1)) 回/秒から）。対象を OU で絞る（-SearchBase）か、標本だけを API で確かめる -EvaluationMode Sample、シミュレーションで出す -EvaluationMode Simulate を検討してください" `
+            Add-CssEvaluationWarning $warns (Get-CssText "parseExpression を $(Format-CssCount $todo.Count) 回呼びます（保存した結果にない式と入力の組み合わせ）。並列 $ThrottleLimit 本で$(Format-CssDuration $estimate)かかる見込みです（検証テナントで測った $([math]::Round($rate, 1)) 回/秒から）。対象を OU で絞る（-SearchBase）か、サンプルだけを API で確かめる -EvaluationMode Sample、シミュレーションで出す -EvaluationMode Simulate を検討してください" `
                     "Calling parseExpression $(Format-CssCount $todo.Count) times (expression and input combinations not in the saved results). With $ThrottleLimit in parallel, this is expected to take $(Format-CssDuration $estimate) (from $([math]::Round($rate, 1)) calls/s measured in a test tenant). Consider narrowing the users by OU (-SearchBase), checking only samples with the API (-EvaluationMode Sample), or simulating (-EvaluationMode Simulate)")
         }
         Update-CssProgress @{ Phase = (Get-CssText 'parseExpression を呼んでいます' 'Calling parseExpression') }
@@ -238,7 +238,7 @@ function Invoke-CssEvaluationPlan {
         $plans.Add([pscustomobject]@{ Group = $g; Items = $items; Samples = $samples; Unsupported = $unsupported; Reasons = $reasons; Random = [bool]$prog.Random })
     }
 
-    # 標本と、シミュレーションできないものを parseExpression で評価する（オフラインなら、シミュレーションできないものはエラーにする）
+    # サンプルと、シミュレーションできないものを parseExpression で評価する（オフラインなら、シミュレーションできないものはエラーにする）
     $apiFirst = @($sampleReqs) + @($plans | ForEach-Object { $_.Unsupported })
     if ($offline) {
         foreach ($p in $plans) {
@@ -253,7 +253,7 @@ function Invoke-CssEvaluationPlan {
     Update-CssProgress @{ Phase = (Get-CssText 'parseExpression で確かめています' 'Checking with parseExpression') }
     $apiCalls += Invoke-CssParseApiBatch -Requests $apiFirst -ThrottleLimit $ThrottleLimit
 
-    # 標本を突き合わせる
+    # サンプルの結果を比べる
     $apiSecond = [System.Collections.Generic.List[object]]::new()
     foreach ($p in $plans) {
         $mismatch = [System.Collections.Generic.List[object]]::new()
@@ -270,7 +270,7 @@ function Invoke-CssEvaluationPlan {
     }
     if ($apiSecond.Count) {
         $estimate = $apiSecond.Count / $rate
-        Add-CssEvaluationWarning $warns (Get-CssText "標本がシミュレーションと違った式があるので、その式を parseExpression で評価します（$(Format-CssCount $apiSecond.Count) 回。$(Format-CssDuration $estimate)の見込み）" "Some expressions had samples that differ from the simulation, so they are evaluated with parseExpression ($(Format-CssCount $apiSecond.Count) calls, expected to take $(Format-CssDuration $estimate))")
+        Add-CssEvaluationWarning $warns (Get-CssText "サンプルがシミュレーションと違った式があるので、その式を parseExpression で評価します（$(Format-CssCount $apiSecond.Count) 回。$(Format-CssDuration $estimate)の見込み）" "Some expressions had samples that differ from the simulation, so they are evaluated with parseExpression ($(Format-CssCount $apiSecond.Count) calls, expected to take $(Format-CssDuration $estimate))")
         Update-CssProgress @{ Phase = (Get-CssText 'parseExpression で評価しています' 'Evaluating with parseExpression') }
         $apiCalls += Invoke-CssParseApiBatch -Requests $apiSecond -ThrottleLimit $ThrottleLimit
     }
@@ -283,7 +283,7 @@ function Invoke-CssEvaluationPlan {
         $status = if ($p.Mismatch.Count) { if ($Mode -eq 'Sample') { 'Api' } else { 'Mismatch' } }
         elseif ($p.Items.Count -eq 0) { if ($offline) { 'Unsupported' } else { 'Api' } }
         elseif ($p.Unsupported.Count) { 'Partial' }
-        elseif ($simulated -eq 0) { if ($api) { 'Api' } else { 'Cached' } }   # 標本がすべての組み合わせを覆ったときは、すべて API の値
+        elseif ($simulated -eq 0) { if ($api) { 'Api' } else { 'Cached' } }   # サンプルがすべての組み合わせを覆ったときは、すべて API の値
         elseif (-not $p.Samples.Count) { 'Unverified' }
         else { 'Simulated' }
         $examples = @($p.Mismatch | Select-Object -First 3 | ForEach-Object {
@@ -311,11 +311,11 @@ function Invoke-CssEvaluationPlan {
     }
     $bad = @($rows | Where-Object Status -eq 'Mismatch')
     if ($bad.Count) {
-        Add-CssEvaluationWarning $warns (Get-CssText "シミュレーションと parseExpression の結果が違った式が $($bad.Count) 個あります（$(@($bad | ForEach-Object { @($_.Targets) -join '/' }) -join '、')）。違った標本は parseExpression の値を使いましたが、残りはシミュレーションの値です。その式は -EvaluationMode Sample か Api で確かめてください" `
+        Add-CssEvaluationWarning $warns (Get-CssText "シミュレーションと parseExpression の結果が違った式が $($bad.Count) 個あります（$(@($bad | ForEach-Object { @($_.Targets) -join '/' }) -join '、')）。違ったサンプルは parseExpression の値を使いましたが、残りはシミュレーションの値です。その式は -EvaluationMode Sample か Api で確かめてください" `
                 "$($bad.Count) expressions gave results that differ from parseExpression ($(@($bad | ForEach-Object { @($_.Targets) -join '/' }) -join ', ')). The samples that differed use the parseExpression values, but the rest are simulated. Check those expressions with -EvaluationMode Sample or Api")
     }
     if ($offline -and @($rows | Where-Object Simulated).Count) {
-        Add-CssEvaluationWarning $warns (Get-CssText 'サインインしていないので、シミュレーションの結果を parseExpression で検算していません' 'Not signed in, so the simulated results were not checked with parseExpression')
+        Add-CssEvaluationWarning $warns (Get-CssText 'サインインしていないので、シミュレーションの結果を parseExpression で確かめていません' 'Not signed in, so the simulated results were not checked with parseExpression')
     }
     New-CssEvaluationSummary -Mode $Mode -SampleSize $SampleSize -Offline $offline -Requests $total -Rows $rows -ApiCalls $apiCalls -EstimatedSec $null -Warnings $warns
 }
@@ -359,11 +359,11 @@ function Get-CssEvaluationText {
     param($Evaluation)
     $e = $Evaluation
     if (-not $e) { return '' }
-    $modeText = switch ($e.Mode) { 'Sample' { Get-CssText "標本を API で確かめ、残りはシミュレーション（式ごとに最大 $($e.SampleSize) 件）" "check samples with the API and simulate the rest (up to $($e.SampleSize) per expression)" } 'Simulate' { if ($e.Offline -or $e.SampleSize -eq 0) { Get-CssText 'シミュレーション（API で検算しない）' 'simulation (not checked with the API)' } else { Get-CssText "シミュレーション（式ごとに $($e.SampleSize) 件を API で検算）" "simulation ($($e.SampleSize) per expression checked with the API)" } } default { Get-CssText 'すべて API' 'all with the API' } }
+    $modeText = switch ($e.Mode) { 'Sample' { Get-CssText "サンプルを API で確かめ、残りはシミュレーション（式ごとに最大 $($e.SampleSize) 件）" "check samples with the API and simulate the rest (up to $($e.SampleSize) per expression)" } 'Simulate' { if ($e.Offline -or $e.SampleSize -eq 0) { Get-CssText 'シミュレーション（API では確かめない）' 'simulation (not checked with the API)' } else { Get-CssText "シミュレーション（式ごとに $($e.SampleSize) 件を API で確かめる）" "simulation ($($e.SampleSize) per expression checked with the API)" } } default { Get-CssText 'すべて API' 'all with the API' } }
     $t = Get-CssText "評価のしかた: $modeText。式と入力の組み合わせ $(Format-CssCount $e.Unique) 組のうち、保存した結果 $(Format-CssCount $e.Cached)、シミュレーション $(Format-CssCount $e.Simulated)、API $(Format-CssCount $e.Api)" `
         "Evaluation: $modeText. Of $(Format-CssCount $e.Unique) expression and input combinations: $(Format-CssCount $e.Cached) from saved results, $(Format-CssCount $e.Simulated) simulated, $(Format-CssCount $e.Api) by API"
     if ($e.Mode -ne 'Api') {
-        $t += Get-CssText "。標本 $(Format-CssCount $e.Sampled) 件のうち違ったもの $($e.Mismatched) 件、シミュレーションできないもの $(Format-CssCount $e.Unsupported) 組" ". $($e.Mismatched) of $(Format-CssCount $e.Sampled) samples differed, $(Format-CssCount $e.Unsupported) combinations can't be simulated"
+        $t += Get-CssText "。サンプル $(Format-CssCount $e.Sampled) 件のうち違ったもの $($e.Mismatched) 件、シミュレーションできないもの $(Format-CssCount $e.Unsupported) 組" ". $($e.Mismatched) of $(Format-CssCount $e.Sampled) samples differed, $(Format-CssCount $e.Unsupported) combinations can't be simulated"
     }
     $t
 }

@@ -147,10 +147,10 @@
           <label class="check" data-en="Evaluation" title="関数の式を、parseExpression（API）で評価するか、ローカルで評価（シミュレーション）するかを選びます。保存した API の結果があれば、どれでもそれを使います" data-en-title="Choose whether function expressions are evaluated with parseExpression (the API) or locally (simulation). Saved API results are used in every mode">評価のしかた
             <select id="run-mode">
               <option value="Api" data-en="All with the API (reliable, but slow for many users)">すべて API で評価する（確かだが、人数が多いと時間がかかる）</option>
-              <option value="Sample" data-en="Check samples with the API, simulate the rest">標本を API で確かめ、残りはシミュレーション</option>
-              <option value="Simulate" data-en="Simulate, check a few with the API">シミュレーションし、少しだけ API で検算する</option>
+              <option value="Sample" data-en="Check samples with the API, simulate the rest">サンプルを API で確かめ、残りはシミュレーション</option>
+              <option value="Simulate" data-en="Simulate, check a few with the API">シミュレーションし、少しだけ API で確かめる</option>
             </select></label>
-          <label class="check" data-en="Samples per expression" title="式ごとに API で確かめる数。空なら、標本のモードは 20、シミュレーションは 5。シミュレーションで 0 にすると検算しません" data-en-title="How many inputs per expression are checked with the API. If empty, 20 for the sample mode and 5 for the simulation. With 0 in the simulation, nothing is checked">式ごとの標本
+          <label class="check" data-en="Samples per expression" title="式ごとに API で確かめる数。空なら、サンプルを確かめるモードは 20、シミュレーションは 5。シミュレーションで 0 にすると、API では確かめません" data-en-title="How many inputs per expression are checked with the API. If empty, 20 for the sample mode and 5 for the simulation. With 0 in the simulation, nothing is checked">式ごとのサンプル数
             <input type="text" id="run-sample" inputmode="numeric" placeholder="20" style="width:64px" spellcheck="false"></label>
           <label class="check" data-en="OU to evaluate" title="評価するユーザーを、この OU の中に絞ります（DN。; で区切って複数）。空ならスコープに入りうる全員です。人数が多いときは、すべて API で評価する前に絞ることを勧めます" data-en-title="Narrows the users to evaluate to these OUs (DNs, separated by ;). If empty, everyone who could be in scope. With many users, narrowing them is recommended before evaluating everything with the API">対象の OU
             <input type="text" id="run-ou" placeholder="OU=Pilot,DC=contoso,DC=com（空ならスコープ全体）" data-en-placeholder="OU=Pilot,DC=contoso,DC=com (empty: the whole scope)" style="width:340px" spellcheck="false"></label>

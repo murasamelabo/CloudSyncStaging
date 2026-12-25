@@ -652,7 +652,7 @@
       data.evaluationMode = $('#run-mode').value;
       const n = $('#run-sample').value.trim();
       if (n) {
-        if (!/^\d+$/.test(n) || Number(n) > 1000) { toast(L('式ごとの標本は 0〜1000 の数で入れてください', 'Enter a number from 0 to 1000 for the samples per expression'), 'warn'); return; }
+        if (!/^\d+$/.test(n) || Number(n) > 1000) { toast(L('式ごとのサンプル数は 0〜1000 の数で入れてください', 'Enter a number from 0 to 1000 for the samples per expression'), 'warn'); return; }
         data.sampleSize = Number(n);
       }
       data.searchBase = $('#run-ou').value.split(/[;；\n]/).map((s) => s.trim()).filter(Boolean);
@@ -691,9 +691,9 @@
   const MODE_HELP = {
     Api: L('すべての式と入力を parseExpression（API）で評価します。保存した結果にない呼び出しが多いと時間がかかります（並列 8 本で 1 秒に約 8.7 回）。人数が多いときは、対象の OU で絞ってください。',
       'Evaluates every expression and input with parseExpression (the API). Many calls that are not in the saved results take time (about 8.7 calls/s with 8 in parallel). With many users, narrow them by OU.'),
-    Sample: L('全員をローカルで評価（シミュレーション）し、式ごとに入力の形の違うものを選んで API でも評価します。標本がすべて一致した式は残りをシミュレーションの値にし、1 つでも違った式はすべて API で評価します。',
+    Sample: L('全員をローカルで評価（シミュレーション）し、式ごとに入力の形の違うものを選んで API でも評価します。サンプルがすべて一致した式は残りをシミュレーションの値にし、1 つでも違った式はすべて API で評価します。',
       'Evaluates everyone locally (simulation), then for each expression selects inputs of different shapes and evaluates them with the API too. If all samples of an expression match, the rest use the simulated values; if any differs, the whole expression is evaluated with the API.'),
-    Simulate: L('全員をローカルで評価（シミュレーション）し、式ごとに少しだけ API で検算します。違ったものは API の値を使い、警告を出します。シミュレーションできない式は API で評価します。式ごとの標本を 0 にすると、検算しません。',
+    Simulate: L('全員をローカルで評価（シミュレーション）し、式ごとに少しだけ API でも評価して確かめます。違ったものは API の値を使い、警告を出します。シミュレーションできない式は API で評価します。式ごとのサンプル数を 0 にすると、API では確かめません。',
       'Evaluates everyone locally (simulation) and checks a few inputs per expression with the API. Any that differ use the API value, with a warning. Expressions that cannot be simulated are evaluated with the API. With 0 samples per expression, nothing is checked.'),
   };
   function renderModeHelp() {
@@ -706,11 +706,11 @@
   // 評価のまとめ（全体実行の結果）
   function evaluationText(e) {
     if (!e) return '';
-    const mode = { Api: L('すべて API', 'all with the API'), Sample: L(`標本を API で確かめ、残りはシミュレーション（式ごとに最大 ${e.sampleSize} 件）`, `samples checked with the API, the rest simulated (up to ${e.sampleSize} per expression)`),
-      Simulate: e.offline || !e.sampleSize ? L('シミュレーション（API で検算しない）', 'simulation (not checked with the API)') : L(`シミュレーション（式ごとに ${e.sampleSize} 件を API で検算）`, `simulation (${e.sampleSize} per expression checked with the API)`) }[e.mode] || e.mode;
+    const mode = { Api: L('すべて API', 'all with the API'), Sample: L(`サンプルを API で確かめ、残りはシミュレーション（式ごとに最大 ${e.sampleSize} 件）`, `samples checked with the API, the rest simulated (up to ${e.sampleSize} per expression)`),
+      Simulate: e.offline || !e.sampleSize ? L('シミュレーション（API では確かめない）', 'simulation (not checked with the API)') : L(`シミュレーション（式ごとに ${e.sampleSize} 件を API で確かめる）`, `simulation (${e.sampleSize} per expression checked with the API)`) }[e.mode] || e.mode;
     let s = L(`評価のしかた: ${mode}。式と入力の組み合わせ ${e.unique} 組のうち、保存した結果 ${e.cached}、シミュレーション ${e.simulated}、API ${e.api}`,
       `Evaluation: ${mode}. Of ${e.unique} expression and input combinations: ${e.cached} from saved results, ${e.simulated} simulated, ${e.api} by API`);
-    if (e.mode !== 'Api' && e.sampled) s += L(`。標本 ${e.sampled} 件のうち違ったもの ${e.mismatched} 件`, `. ${e.mismatched} of ${e.sampled} samples differed`);
+    if (e.mode !== 'Api' && e.sampled) s += L(`。サンプル ${e.sampled} 件のうち違ったもの ${e.mismatched} 件`, `. ${e.mismatched} of ${e.sampled} samples differed`);
     if (e.unsupported) s += L(`。シミュレーションできない組み合わせ ${e.unsupported} 組`, `. ${e.unsupported} combinations can't be simulated`);
     if ((e.problems || []).length) s += L(`（${[].concat(e.problems).join('、')}）`, ` (${[].concat(e.problems).join(', ')})`);
     return s;

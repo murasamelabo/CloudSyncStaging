@@ -21,7 +21,7 @@ Microsoft Entra Cloud Sync には、Microsoft Entra Connect Sync のステージ
 | --- | --- |
 | スコープ判定（OU、グループ、スコープフィルター） | ローカルで再現する |
 | 紐付け | ソースアンカー（mS-DS-ConsistencyGuid、なければ objectGUID の Base64）と Entra の onPremisesImmutableId |
-| 属性の式 | `[属性]` と定数はローカルで、関数は Graph の parseExpression API で評価する。式と入力の組み合わせでキャッシュし、キャッシュにない呼び出しは評価の前にまとめて並列で行う。人数が多いときは、関数もローカルで評価（シミュレーション）し、API では標本だけを確かめられる（「[式の評価のしかた](#式の評価のしかた)」） |
+| 属性の式 | `[属性]` と定数はローカルで、関数は Graph の parseExpression API で評価する。式と入力の組み合わせでキャッシュし、キャッシュにない呼び出しは評価の前にまとめて並列で行う。人数が多いときは、関数もローカルで評価（シミュレーション）し、API ではサンプルだけを確かめられる（「[式の評価のしかた](#式の評価のしかた)」） |
 | 差分 | 現行ルールの結果 / 変更後ルールの結果 / Entra の現在値 を突き合わせる |
 | 同期の制御 | 一時停止（pause）、再開（start）、やり直して再開（restart）、ルールの書き換え（スキーマの PUT）。それぞれで起きることは「[再開の方法](#再開の方法)」 |
 
@@ -136,7 +136,7 @@ Start-CssWebUI -TenantId <テナント ID> -ClientId <アプリ ID> -IncludeGrou
 | 上の帯（全タブ共通） | 同期ジョブの状態（有効・一時停止、最後の実行、隔離）、停止からの経過時間（1 時間を超えると赤）、ステージングの状態。ステージング開始、反映して再開、取り消して再開、一時停止、再開 |
 | 式エディター | マッピングの一覧と式の編集。入力を止めると、サンプルのユーザーでの変更前の結果、編集中の式の結果、Entra の現在値を並べて出す。保存すると変更後のスキーマ（`schema-proposed.json`）の users と inetOrgPersons の両方に入る。式ビルダーで関数を選んで式を組み立てられる。変更後のスキーマを JSON で読み込む・書き出すこともできる |
 | 単体テスト | 1 人について、スコープ、紐付け、属性ごとの変更前後と Entra の現在値 |
-| 全体実行 | スコープに入りうる全員を評価して進捗を出し、HTML のレポートを画面の中に開く（JSON と CSV も作る）。「変わらない属性とユーザーも入れる」を選ぶと、変わらない属性の行と、変化なしのユーザーもレポートに入れる。「移行前の突き合わせ」を選ぶと、`Invoke-CssDiff -Migration` と同じ評価をする。「評価のしかた」「式ごとの標本」「対象の OU」で、評価のしかたと評価するユーザーを選ぶ（「[式の評価のしかた](#式の評価のしかた)」）。上の「点検する」で、スコープと上限を点検する |
+| 全体実行 | スコープに入りうる全員を評価して進捗を出し、HTML のレポートを画面の中に開く（JSON と CSV も作る）。「変わらない属性とユーザーも入れる」を選ぶと、変わらない属性の行と、変化なしのユーザーもレポートに入れる。「移行前の突き合わせ」を選ぶと、`Invoke-CssDiff -Migration` と同じ評価をする。「評価のしかた」「式ごとのサンプル数」「対象の OU」で、評価のしかたと評価するユーザーを選ぶ（「[式の評価のしかた](#式の評価のしかた)」）。上の「点検する」で、スコープと上限を点検する |
 
 - 反映と取り消しは、確認ダイアログで変更の中身（式の前後、OU、スコープフィルター）を見て、再開の方法（再開する、やり直して再開する、再開しない）を選んでから行う。
   確認ダイアログの下には、その操作で Graph に書き込むかどうかを出す
@@ -228,7 +228,7 @@ Invoke-CssDiff -AdSnapshotPath .\ad-snapshot.json   # AD に届かないとき
 Invoke-CssDiff -AllMappings -ThrottleLimit 16       # parseExpression を並列で呼ぶ数（既定 8、1 なら 1 件ずつ）
 Invoke-CssDiff -IncludeUnchanged                    # 変わらない属性の行と、変化なしのユーザーも入れる（既定では件数だけ）
 Invoke-CssDiff -SearchBase 'OU=Pilot,DC=contoso,DC=com'   # 評価するユーザーを OU で絞る（AD のスナップショットのユーザーも絞る）
-Invoke-CssDiff -EvaluationMode Sample               # 式ごとに標本を API で確かめ、残りはシミュレーション（「式の評価のしかた」）
+Invoke-CssDiff -EvaluationMode Sample               # 式ごとにサンプルを API で確かめ、残りはシミュレーション（「式の評価のしかた」）
 
 # 4. 反映（PUT して再開）か、5. 取り消し（退避したスキーマを PUT して再開）
 Publish-CssStaging      # -Restart でやり直して再開、-NoResume で止めたまま（「再開の方法」）
@@ -247,20 +247,20 @@ Undo-CssStaging
 | 評価のしかた | 動き | 向く場面 |
 | --- | --- | --- |
 | `Api`（既定） | すべての組み合わせを parseExpression で評価する。保存した結果にない呼び出しが 2,000 回以上なら、かかる時間の見込みを警告に出し、`-SearchBase` で OU に絞るか、ほかの評価のしかたを勧める | 評価するユーザーを OU などで絞ったとき。反映の前の最後の確認 |
-| `Sample` | 全員をローカルで評価（シミュレーション）し、式ごとに標本（既定 20 件）を parseExpression でも評価して比べる。標本がすべて一致した式は、残りをシミュレーションの値にする。1 件でも違った式は、すべて parseExpression で評価し直す | 人数が多く、標本で確かめながら時間を減らしたいとき（標本に選ばれなかった入力での違いは見つからない） |
-| `Simulate` | 全員をシミュレーションの値で出し、式ごとに少し（既定 5 件）だけ parseExpression で検算する。違ったものはその値に置き換えて警告を出すが、同じ式のほかの値はシミュレーションのまま | 影響の広さを素早く見積もるとき。`-SampleSize 0` なら検算しない。サインインしていなければ parseExpression をまったく呼ばない |
+| `Sample` | 全員をローカルで評価（シミュレーション）し、式ごとにサンプル（既定 20 件）を parseExpression でも評価して比べる。サンプルがすべて一致した式は、残りをシミュレーションの値にする。1 件でも違った式は、すべて parseExpression で評価し直す | 人数が多く、サンプルで確かめながら時間を減らしたいとき（サンプルに選ばれなかった入力での違いは見つからない） |
+| `Simulate` | 全員をローカルで評価（シミュレーション）し、式ごとに少し（既定 5 件）だけ parseExpression でも評価して確かめる。違ったものはその値に置き換えて警告を出すが、同じ式のほかの値はシミュレーションのまま | 影響の範囲を素早く見積もるとき。`-SampleSize 0` なら parseExpression では確かめない。サインインしていなければ parseExpression をまったく呼ばない |
 
 ```powershell
 Invoke-CssDiff -SearchBase 'OU=Pilot,DC=contoso,DC=com'   # Api のまま、評価するユーザーを OU で絞る
 Invoke-CssDiff -AllMappings -EvaluationMode Sample         # 式ごとに 20 件を parseExpression で確かめ、残りはシミュレーション
-Invoke-CssDiff -EvaluationMode Simulate -SampleSize 0      # 検算しない（サインインしていなければ parseExpression を呼ばない）
+Invoke-CssDiff -EvaluationMode Simulate -SampleSize 0      # parseExpression では確かめない（サインインしていなければ parseExpression を呼ばない）
 ```
 
-- 標本は、式の通り道（IIF のどちらに進んだか、Coalesce と Switch のどれを選んだか）と、入力の値の形（値がないか、値の数、長さ、前後の空白、ASCII 以外の文字や記号を含むか、数字だけか、式の中の文字列と同じか、含むか）が違うものから先に選ぶ。
-  保存した parseExpression の結果（`cache/parse-cache.json`）にある組み合わせは、呼ばずに標本として使う
+- サンプルは、式の中で通った分岐（IIF のどちらに進んだか、Coalesce と Switch のどれを選んだか）と、入力の値の形（値がないか、値の数、長さ、前後の空白、ASCII 以外の文字や記号を含むか、数字だけか、式の中の文字列と同じか、含むか）が違うものから先に選ぶ。
+  保存した parseExpression の結果（`cache/parse-cache.json`）にある組み合わせは、呼ばずにサンプルとして使う
 - シミュレーションできない式（確かめていない関数、parseExpression が解析で失敗する式など）は、どの評価のしかたでも parseExpression で評価する。
   サインインしていない `Simulate` では、評価できない（エラー）として出す
-- 結果（`Evaluation`）とレポートの「評価のしかた」に、式ごとの組み合わせの数、保存した結果、シミュレーション、parseExpression、標本、違った標本の数と、違った例を出す
+- 結果（`Evaluation`）とレポートの「評価のしかた」に、式ごとの組み合わせの数、保存した結果、シミュレーション、parseExpression、サンプル、違ったサンプルの数と、違った例を出す
 - 単体テスト（`Test-CssUser`、Web UI の単体テスト）は、いつも parseExpression で評価する
 
 合成の 5 万人で、Department の式と DisplayName の式（`Join(" ", [givenName], [sn])`。人ごとに値が違う）を変えて数えると、`Api` は parseExpression を 84,087 回呼びます（Department の分は 80 回。並列 8 本で約 2.7 時間）。

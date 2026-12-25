@@ -143,24 +143,24 @@ Test-It '評価のしかた: Sample と Simulate は、parseExpression と同じ
     Assert-Equal $expect (Get-TDiffRows $sim) 'Simulate'
     Assert-Equal 'Api' $api.Evaluation.Mode
     Assert-Equal 'Sample|1' "$($sample.Evaluation.Mode)|$($sample.Evaluation.SampleSize)"
-    # Department の式はシミュレーションした（標本は 1 件ずつ）。Title は確かめていない関数（Upper）があるので API
+    # Department の式はシミュレーションした（サンプルは 1 件ずつ）。Title は確かめていない関数（Upper）があるので API
     $dept = @($sample.Evaluation.Expressions | Where-Object { @($_.Targets) -contains 'Department' })
     Assert-Equal 2 $dept.Count '変更前と変更後の式'
     foreach ($d in $dept) { Assert-Equal 'Simulated|1|0' "$($d.Status)|$($d.Sampled)|$($d.Mismatched)" $d.Expression }
-    Assert-True (@($dept | Where-Object { $_.Simulated -ge 1 }).Count -eq 2) '標本のほかはシミュレーション'
+    Assert-True (@($dept | Where-Object { $_.Simulated -ge 1 }).Count -eq 2) 'サンプルのほかはシミュレーション'
     $title = @($sample.Evaluation.Expressions | Where-Object { @($_.Targets) -contains 'Title' -and $_.Expression -like '*Upper*' })[0]
     Assert-Equal 'Api|0' "$($title.Status)|$($title.Simulated)"
     Assert-True (@($title.Reasons) -like '*Upper*') (@($title.Reasons) -join ' / ')
     Assert-True ($sample.Summary.Simulated -gt 0 -and $sample.Summary.Api -lt $api.Summary.Api) "API $($sample.Summary.Api) 回（Api では $($api.Summary.Api) 回）、シミュレーション $($sample.Summary.Simulated) 回"
     $j = Get-Content -LiteralPath $sample.JsonPath -Raw | ConvertFrom-Json
     Assert-Equal 'Sample' $j.Evaluation.Mode 'JSON の Evaluation'
-    # 標本がすべての組み合わせを覆うと、値はすべて API のもの。状態は「保存した結果」ではなく API にする
+    # サンプルがすべての組み合わせを覆うと、値はすべて API のもの。状態は「保存した結果」ではなく API にする
     $all = Invoke-TModeDiff 'sample-all' @{ EvaluationMode = 'Sample'; SampleSize = 1000 }
     Assert-Equal 'Api' ((@($all.Evaluation.Expressions | ForEach-Object Status) | Sort-Object -Unique) -join ',') '式ごとの状態'
     Assert-Equal "0|0|$($all.Evaluation.Unique)" "$($all.Evaluation.Simulated)|$($all.Evaluation.Mismatched)|$($all.Evaluation.Api)"
 }
 
-Test-It '評価のしかた: Sample は、標本が違った式をすべて parseExpression で評価する' {
+Test-It '評価のしかた: Sample は、サンプルが違った式をすべて parseExpression で評価する' {
     InModule { param($fake) $script:CssParseInvoker = $fake } $script:TLyingParse
     $api = Invoke-TModeDiff 'lie-api' @{}
     $sample = Invoke-TModeDiff 'lie-sample' @{ EvaluationMode = 'Sample'; SampleSize = 1 }
@@ -172,13 +172,13 @@ Test-It '評価のしかた: Sample は、標本が違った式をすべて pars
     InModule { param($fake) $script:CssParseInvoker = $fake } $script:TFakeParse
 }
 
-Test-It '評価のしかた: Simulate は、検算で違ったものだけ parseExpression の値にし、警告する' {
+Test-It '評価のしかた: Simulate は、確かめて違ったものだけ parseExpression の値にし、警告する' {
     InModule { param($fake) $script:CssParseInvoker = $fake } $script:TLyingParse
     $sim = Invoke-TModeDiff 'lie-sim' @{ EvaluationMode = 'Simulate'; SampleSize = 1 }
     $staged = @($sim.Evaluation.Expressions | Where-Object { $_.Expression -like '*(staged)*' })[0]
     Assert-Equal 'Mismatch|1|1' "$($staged.Status)|$($staged.Sampled)|$($staged.Mismatched)"
     $after = @($sim.Users | ForEach-Object { $_.Attributes } | Where-Object Target -eq 'Department' | ForEach-Object { @($_.After) -join ',' })
-    Assert-Equal 1 @($after | Where-Object { $_ -eq 'LIE' }).Count "検算した 1 件だけが API の値: $($after -join ' / ')"
+    Assert-Equal 1 @($after | Where-Object { $_ -eq 'LIE' }).Count "確かめた 1 件だけが API の値: $($after -join ' / ')"
     Assert-True (@($sim.Warnings) -like '*Department*Sample か Api*') (@($sim.Warnings) -join ' / ')
     InModule { param($fake) $script:CssParseInvoker = $fake } $script:TFakeParse
 }
@@ -216,7 +216,7 @@ Test-It '-SearchBase は、AD のスナップショットのユーザーも OU �
     Assert-Equal 2 $r.Summary.Users '大文字小文字を区別しない。複数の OU'
 }
 
-Test-It '標本の選び方: 通り方と入力の形の違うものを先に選ぶ' {
+Test-It 'サンプルの選び方: 通り方と入力の形の違うものを先に選ぶ' {
     InModule {
         $items = @(
             foreach ($i in 1..5) { [pscustomobject]@{ Key = "a$i"; Trace = 'i1'; Signature = 'i1|short'; Cached = $false } }
@@ -231,7 +231,7 @@ Test-It '標本の選び方: 通り方と入力の形の違うものを先に選
     }
 }
 
-Test-It 'Web UI の全体実行: 評価のしかた、標本の数、対象の OU を確かめる' {
+Test-It 'Web UI の全体実行: 評価のしかた、サンプル数、対象の OU を確かめる' {
     $w = Join-Path $tmp 'web-mode'
     $shared = InModule { param($w, $s) New-CssWebShared -WorkspacePath $w -AdSnapshotPath $s } $w, $snapPath
     Assert-Throws { InModule { param($s) Start-CssWebJob $s -Kind diff -EvaluationMode 'Bogus' } $shared } '*評価のしかた*'

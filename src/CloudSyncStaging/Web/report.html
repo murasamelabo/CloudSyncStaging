@@ -181,26 +181,26 @@ body.embedded .rp-head { display: none; }
   // 評価のしかた（Invoke-CssDiff の -EvaluationMode）と、式ごとの内訳。すべて API のときは出さない
   const E = D.Evaluation || null;
   const EVAL_STATUS = {
-    Simulated: ['b-ok', L('シミュレーション（標本は一致）', 'Simulated (samples matched)')],
-    Unverified: ['b-plain', L('シミュレーション（検算なし）', 'Simulated (not checked)')],
+    Simulated: ['b-ok', L('シミュレーション（サンプルは一致）', 'Simulated (samples matched)')],
+    Unverified: ['b-plain', L('シミュレーション（API では確かめていない）', 'Simulated (not checked)')],
     Cached: ['b-plain', L('保存した API の結果', 'Saved API results')],
     Api: ['b-info', L('API で評価', 'Evaluated with the API')],
     Partial: ['b-info', L('一部を API で評価', 'Partly evaluated with the API')],
-    Mismatch: ['b-error', L('標本が違った', 'Samples differed')],
+    Mismatch: ['b-error', L('サンプルが違った', 'Samples differed')],
     Unsupported: ['b-error', L('評価できない', 'Not evaluated')],
   };
   function evalSection() {
     if (!E || E.Mode === 'Api') return '';
     const rows = V.objs(E.Expressions);
-    const mode = E.Mode === 'Sample' ? L(`標本を API で確かめ、残りはシミュレーション（式ごとに最大 ${E.SampleSize} 件）`, `Samples checked with the API, the rest simulated (up to ${E.SampleSize} per expression)`)
-      : E.Offline || !E.SampleSize ? L('シミュレーション（API で検算していない）', 'Simulation (not checked with the API)') : L(`シミュレーション（式ごとに ${E.SampleSize} 件を API で検算）`, `Simulation (${E.SampleSize} per expression checked with the API)`);
+    const mode = E.Mode === 'Sample' ? L(`サンプルを API で確かめ、残りはシミュレーション（式ごとに最大 ${E.SampleSize} 件）`, `Samples checked with the API, the rest simulated (up to ${E.SampleSize} per expression)`)
+      : E.Offline || !E.SampleSize ? L('シミュレーション（API では確かめていない）', 'Simulation (not checked with the API)') : L(`シミュレーション（式ごとに ${E.SampleSize} 件を API で確かめた）`, `Simulation (${E.SampleSize} per expression checked with the API)`);
     const why = E.Mode !== 'Sample' && (E.Offline || !E.SampleSize)
-      ? L('全員をローカルで評価（シミュレーション）しました。parseExpression では検算していません。シミュレーションできない式は、評価できない（エラー）として出しています。',
+      ? L('全員をローカルで評価（シミュレーション）しました。parseExpression では確かめていません。シミュレーションできない式は、評価できない（エラー）として出しています。',
         'Everyone was evaluated locally (simulation). Nothing was checked with parseExpression. Expressions that can\'t be simulated are shown as not evaluated (errors).')
       : E.Mode === 'Sample'
-      ? L('全員をローカルで評価（シミュレーション）し、式ごとに入力の形の違うものを選んで parseExpression でも評価しました。標本がすべて一致した式は残りをシミュレーションの値にし、1 つでも違った式はすべて parseExpression で評価しています。',
+      ? L('全員をローカルで評価（シミュレーション）し、式ごとに入力の形の違うものを選んで parseExpression でも評価しました。サンプルがすべて一致した式は残りをシミュレーションの値にし、1 つでも違った式はすべて parseExpression で評価しています。',
         'Everyone was evaluated locally (simulation), and for each expression, inputs of different shapes were also evaluated with parseExpression. If all samples of an expression matched, the rest use the simulated values; if any differed, the whole expression was evaluated with parseExpression.')
-      : L('全員をローカルで評価（シミュレーション）し、式ごとに少しだけ parseExpression で検算しました。違ったものは parseExpression の値を使っていますが、同じ式のほかの値はシミュレーションのままです。',
+      : L('全員をローカルで評価（シミュレーション）し、式ごとに少しだけ parseExpression でも評価して確かめました。違ったものは parseExpression の値を使っていますが、同じ式のほかの値はシミュレーションのままです。',
         'Everyone was evaluated locally (simulation), and a few inputs per expression were checked with parseExpression. Those that differed use the parseExpression values, but the other values of the same expression are still simulated.');
     const body = rows.map((r) => {
       const s = EVAL_STATUS[r.Status] || ['b-plain', r.Status];
@@ -210,11 +210,11 @@ body.embedded .rp-head { display: none; }
         <td><span class="badge ${s[0]}">${esc(s[1])}</span></td>${[r.Unique, r.Cached, r.Simulated, r.Api, r.Sampled].map((n) => `<td class="num${n ? '' : ' zero'}">${n}</td>`).join('')}
         <td class="num${r.Mismatched ? '' : ' zero'}">${r.Mismatched ? `<span class="err">${r.Mismatched}</span>` : 0}</td></tr>`;
     }).join('');
-    const badge = E.Mismatched ? `<span class="badge b-error">${L(`違った標本 ${E.Mismatched}`, `${E.Mismatched} samples differed`)}</span>` : '';
+    const badge = E.Mismatched ? `<span class="badge b-error">${L(`違ったサンプル ${E.Mismatched}`, `${E.Mismatched} samples differed`)}</span>` : '';
     return `<section class="card"><div class="card-head"><h2>${L('評価のしかた', 'How the expressions were evaluated')}</h2>${badge}<span class="muted" style="font-size:12.5px">${esc(mode)}</span></div>
       <div class="card-body muted" style="font-size:12.5px">${esc(why)} ${esc(L(`式と入力の組み合わせ ${E.Unique} 組のうち、保存した結果 ${E.Cached}、シミュレーション ${E.Simulated}、parseExpression ${E.Api}。シミュレーションできない組み合わせ ${E.Unsupported}。`,
         `Of ${E.Unique} expression and input combinations: ${E.Cached} from saved results, ${E.Simulated} simulated, ${E.Api} with parseExpression. ${E.Unsupported} combinations can't be simulated.`))}</div>
-      <table class="grid attr-sum eval-sum"><thead><tr><th>${L('属性と式', 'Attribute and expression')}</th><th>${L('評価', 'Evaluation')}</th><th class="num">${L('組み合わせ', 'Combinations')}</th><th class="num">${L('保存した結果', 'Saved')}</th><th class="num">${L('シミュレーション', 'Simulated')}</th><th class="num">API</th><th class="num">${L('標本', 'Samples')}</th><th class="num">${L('違った標本', 'Differed')}</th></tr></thead><tbody>${body}</tbody></table></section>`;
+      <table class="grid attr-sum eval-sum"><thead><tr><th>${L('属性と式', 'Attribute and expression')}</th><th>${L('評価', 'Evaluation')}</th><th class="num">${L('組み合わせ', 'Combinations')}</th><th class="num">${L('保存した結果', 'Saved')}</th><th class="num">${L('シミュレーション', 'Simulated')}</th><th class="num">API</th><th class="num">${L('サンプル', 'Samples')}</th><th class="num">${L('違ったサンプル', 'Differed')}</th></tr></thead><tbody>${body}</tbody></table></section>`;
   }
 
   function warnSection() {

@@ -508,7 +508,7 @@ function Start-CssWebJob {
         $sample = $null
         if ($null -ne $SampleSize -and "$SampleSize" -ne '') {
             $n = 0
-            if (-not [int]::TryParse("$SampleSize", [ref]$n) -or $n -lt 0 -or $n -gt 1000) { throw (Get-CssText '式ごとの標本は 0〜1000 の数で入れてください' 'Enter a number from 0 to 1000 for the samples per expression') }
+            if (-not [int]::TryParse("$SampleSize", [ref]$n) -or $n -lt 0 -or $n -gt 1000) { throw (Get-CssText '式ごとのサンプル数は 0〜1000 の数で入れてください' 'Enter a number from 0 to 1000 for the samples per expression') }
             $sample = $n
         }
         # 対象の OU は DN の形のものだけ（LDAP の検索の起点とスナップショットの絞り込みに使う）

@@ -301,11 +301,11 @@ function Invoke-CssDiff {
           保存した結果にない呼び出しが 2,000 回以上のときは、見込みの時間を出す。対象を OU で絞る（-SearchBase）ことを勧める
         - Sample: すべてをローカルで評価（シミュレーション）し、式ごとに入力の形の違うもの（IIF などの分かれ方、値の数や長さ、空白、英数字以外、
           式の中の文字列との関係で分ける）を -SampleSize 件（既定 20）まで選んで、parseExpression でも評価する。
-          標本がすべて一致した式は、残りをシミュレーションの値にする。1 つでも違えば、その式はすべて parseExpression で評価する
-        - Simulate: シミュレーションの値を使う。式ごとに -SampleSize 件（既定 5）を parseExpression で検算し、違ったものは parseExpression の値を使って警告する。
-          -SampleSize 0 なら検算しない。サインインしていなければ parseExpression をまったく呼ばない（シミュレーションできない式はエラーになる）
+          サンプルがすべて一致した式は、残りをシミュレーションの値にする。1 つでも違えば、その式はすべて parseExpression で評価する
+        - Simulate: シミュレーションの値を使う。式ごとに -SampleSize 件（既定 5）を parseExpression でも評価して確かめ、違ったものは parseExpression の値を使って警告する。
+          -SampleSize 0 なら parseExpression では確かめない。サインインしていなければ parseExpression をまったく呼ばない（シミュレーションできない式はエラーになる）
         シミュレーションは、検証テナントの parseExpression に送った 975 件の試験の結果に合わせてある。確かめていない関数や引数の形は
-        シミュレーションせず、parseExpression で評価する。結果の Evaluation に、式ごとの内訳（シミュレーション、API、標本、違ったもの）が入る。
+        シミュレーションせず、parseExpression で評価する。結果の Evaluation に、式ごとの内訳（シミュレーション、API、サンプル、違ったもの）が入る。
         How function expressions are evaluated: Api (default), Sample, or Simulate. In every mode, saved parseExpression results (the cache) are used when present.
         - Api: Evaluates everything with parseExpression. The results are reliable, but with many users and mappings it takes time (about 8.7 calls/s with 8 in parallel).
           When 2,000 or more calls are not in the saved results, the expected time is shown. Narrowing the users by OU (-SearchBase) is recommended
@@ -317,7 +317,7 @@ function Invoke-CssDiff {
         The simulation matches the results of 975 tests sent to parseExpression in a test tenant. Functions and argument forms that were not tested
         are not simulated; they are evaluated with parseExpression. Evaluation in the result has the breakdown per expression (simulated, API, samples, mismatches).
     .PARAMETER SampleSize
-        式ごとの標本の数（-EvaluationMode Sample は既定 20、Simulate は既定 5）。
+        式ごとのサンプル数（-EvaluationMode Sample は既定 20、Simulate は既定 5）。
         The number of samples per expression (default 20 for -EvaluationMode Sample and 5 for Simulate).
     .PARAMETER SearchBase
         評価するユーザーを、この OU（DN）の中に絞る。LDAP ではこの OU だけを読み、AD のスナップショットでは DN で絞る。
@@ -370,7 +370,7 @@ function Invoke-CssDiff {
     $started = Get-Date
     $isGroup = $ObjectType -eq 'Group'
     $language = $script:CssLanguage
-    # 標本の数（省略したときはモードの既定。-1 で渡す）
+    # サンプル数（省略したときはモードの既定。-1 で渡す）
     $sampleCount = if ($PSBoundParameters.ContainsKey('SampleSize')) { $SampleSize } else { -1 }
     if ($Migration) {
         # 移行前の突き合わせ: すべてのマッピングを評価し、Entra のユーザーは全員を読む
