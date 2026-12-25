@@ -24,6 +24,9 @@ body { background: var(--bgColor-inset); }
 .attr-sum td.num { text-align: right; font-family: var(--mono); font-size: 13px; font-variant-numeric: tabular-nums; }
 .attr-sum td.num.zero { color: var(--fgColor-muted); opacity: .6; }
 .attr-sum th.num { text-align: right; }
+.eval-sum th { white-space: normal; }
+.eval-sum td:first-child { overflow-wrap: anywhere; }
+.eval-sum td.num, .eval-sum th.num { padding-left: 6px; padding-right: 6px; }
 .users td .sub { color: var(--fgColor-muted); font-size: var(--text-body-size-small); }
 .users td .tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .card > table.grid { border-radius: 0 0 var(--borderRadius-medium) var(--borderRadius-medium); }
@@ -66,6 +69,10 @@ body.embedded .rp-head { display: none; }
   // 移行前の突き合わせ（Invoke-CssDiff -Migration）か。ルールは 1 つで、Entra の今の値と比べる
   const migration = D.Mode === 'Migration';
   const M = D.Migration || null;
+  // グループのレポート（Invoke-CssDiff -ObjectType Group）か。文言をグループの言葉にする（K の後の 2 つがグループのときの文言）
+  const G = D.ObjectType === 'Group';
+  const K = (ja, en, gja, gen) => G ? L(gja, gen) : L(ja, en);
+  const unitJa = G ? '個' : '人';
   const checks = V.objs(D.Checks);
   // 一覧は PAGE 人ずつ出す（人数が多いと、全員を一度に描くのに時間がかかる）
   const PAGE = 200;
@@ -82,7 +89,7 @@ body.embedded .rp-head { display: none; }
   function header() {
     const src = D.AfterSchema && afterSource[D.AfterSchema.Source];
     return `<header class="rp-head">
-      ${V.icon('git-compare')}<div><h1>${migration ? L('Cloud Sync の移行前の突き合わせのレポート', 'Pre-migration comparison report for Cloud Sync') : L('Cloud Sync のルール変更の差分レポート', 'Diff report for Cloud Sync rule changes')}</h1>
+      ${V.icon('git-compare')}<div><h1>${migration ? K('Cloud Sync の移行前の突き合わせのレポート', 'Pre-migration comparison report for Cloud Sync', 'Cloud Sync の移行前の突き合わせのレポート（グループ）', 'Pre-migration comparison report for Cloud Sync (groups)') : K('Cloud Sync のルール変更の差分レポート', 'Diff report for Cloud Sync rule changes', 'Cloud Sync のルール変更の差分レポート（グループ）', 'Diff report for Cloud Sync rule changes (groups)')}</h1>
       <dl class="rp-meta">
         <dt>${L('作成', 'Created')}</dt><dd>${esc(V.fmtTime(D.GeneratedAt))}</dd>
         ${D.Configuration ? `<dt>${L('構成', 'Configuration')}</dt><dd>${esc(D.Configuration)}</dd>` : ''}
@@ -105,10 +112,10 @@ body.embedded .rp-head { display: none; }
         <div class="num${counts[c] ? '' : ' zero'}">${counts[c] ?? 0}</div><div class="lbl">${V.icon(V.CATS[c].icon)}${esc(V.CATS[c].label)}</div></${tag}>`;
     });
     if (D.EntraCompared) {
-      t.push(`<button class="tile t-entra${st.entra ? ' active' : ''}" data-entra="1"><div class="num${entraCount ? '' : ' zero'}">${entraCount}</div><div class="lbl">${V.icon('cloud')}${migration ? L('Entra の今の値と違うユーザー', 'Users that differ from Entra') : L('Entra の値が変わるユーザー', 'Users with Entra changes')}</div></button>`);
+      t.push(`<button class="tile t-entra${st.entra ? ' active' : ''}" data-entra="1"><div class="num${entraCount ? '' : ' zero'}">${entraCount}</div><div class="lbl">${V.icon('cloud')}${migration ? K('Entra の今の値と違うユーザー', 'Users that differ from Entra', 'Entra の今の値と違うグループ', 'Groups that differ from Entra') : K('Entra の値が変わるユーザー', 'Users with Entra changes', 'Entra の値が変わるグループ', 'Groups with Entra changes')}</div></button>`);
     }
-    const stats = L(`AD のユーザー ${S.Users ?? '?'} 人。式の評価は、API で ${S.Api ?? 0} 回（${S.ApiSec ?? 0} 秒）、保存した結果を使って ${S.CacheHits ?? 0} 回、API を使わずに ${S.Local ?? 0} 回。全体 ${S.ElapsedSec ?? '?'} 秒`,
-      `${S.Users ?? '?'} AD users. Expressions evaluated: ${S.Api ?? 0} by API (${S.ApiSec ?? 0} s), ${S.CacheHits ?? 0} from saved results, ${S.Local ?? 0} without the API. Total ${S.ElapsedSec ?? '?'} s`);
+    const stats = L(`${G ? `AD のグループ ${S.Users ?? '?'} 個` : `AD のユーザー ${S.Users ?? '?'} 人`}。式の評価は、API で ${S.Api ?? 0} 回（${S.ApiSec ?? 0} 秒）、保存した結果を使って ${S.CacheHits ?? 0} 回、API を使わずに ${S.Local ?? 0} 回${S.Simulated ? `、シミュレーションで ${S.Simulated} 回` : ''}。全体 ${S.ElapsedSec ?? '?'} 秒`,
+      `${S.Users ?? '?'} AD ${G ? 'groups' : 'users'}. Expressions evaluated: ${S.Api ?? 0} by API (${S.ApiSec ?? 0} s), ${S.CacheHits ?? 0} from saved results, ${S.Local ?? 0} without the API${S.Simulated ? `, ${S.Simulated} simulated` : ''}. Total ${S.ElapsedSec ?? '?'} s`);
     return `<section class="card"><div class="card-head"><h2>${L('分類', 'Categories')}</h2><span class="muted" style="font-size:12.5px">${L('数字を押すと、下の一覧をその分類に絞ります', 'Select a number to filter the list below to that category')}</span></div>
       <div class="card-body"><div class="tiles">${t.join('')}</div><div class="stats">${esc(stats)}</div></div></section>`;
   }
@@ -122,7 +129,7 @@ body.embedded .rp-head { display: none; }
     if (!attrSummary.length) return '';
     const rows = attrSummary.map((a) => `<tr class="clickable${st.attr === a.Target ? ' open' : ''}" data-attr="${esc(a.Target)}">
       <td><b>${esc(a.Target)}</b></td>${[a.Changed, a.New, a.EntraChange].map((n) => `<td class="num${n ? '' : ' zero'}">${n}</td>`).join('')}<td class="num${a.Errors ? '' : ' zero'}">${a.Errors ? `<span class="err">${a.Errors}</span>` : 0}</td></tr>`).join('');
-    return `<section class="card"><div class="card-head"><h2>${L('属性ごとの件数', 'Counts by attribute')}</h2><span class="muted" style="font-size:12.5px">${L('行を押すと、その属性が変わるユーザーに絞ります', 'Select a row to show only users whose value for that attribute changes')}</span></div>
+    return `<section class="card"><div class="card-head"><h2>${L('属性ごとの件数', 'Counts by attribute')}</h2><span class="muted" style="font-size:12.5px">${K('行を押すと、その属性が変わるユーザーに絞ります', 'Select a row to show only users whose value for that attribute changes', '行を押すと、その属性が変わるグループに絞ります', 'Select a row to show only groups whose value for that attribute changes')}</span></div>
       <table class="grid attr-sum"><thead><tr><th>${L('属性', 'Attribute')}</th><th class="num">${L('値が変わる', 'Value changes')}</th><th class="num">${L('新規作成で入る', 'Set on create')}</th><th class="num">${migration ? L('Entra の今の値と違う', 'Differs from Entra') : L('Entra の値が変わる', 'Value in Entra changes')}</th><th class="num">${L('評価エラー', 'Evaluation errors')}</th></tr></thead><tbody>${rows}</tbody></table></section>`;
   }
 
@@ -138,7 +145,9 @@ body.embedded .rp-head { display: none; }
   }
 
   // 移行前の突き合わせ: Entra で同期しているのに、このルールでは同期の対象にならない人と、マッピングにない属性
-  const REASON = { OutOfScope: L('AD にいるが、スコープ外', 'In AD, but out of scope'), NotInAd: L('読んだ AD に見つからない', 'Not found in the AD that was read'), Unknown: L('AD にいるが、スコープを判定できない', "In AD, but the scope can't be determined") };
+  const REASON = G
+    ? { OutOfScope: L('AD にあるが、スコープ外', 'In AD, but out of scope'), NotInAd: L('読んだ AD に見つからない', 'Not found in the AD that was read'), Unknown: L('AD にあるが、スコープを判定できない', "In AD, but the scope can't be determined") }
+    : { OutOfScope: L('AD にいるが、スコープ外', 'In AD, but out of scope'), NotInAd: L('読んだ AD に見つからない', 'Not found in the AD that was read'), Unknown: L('AD にいるが、スコープを判定できない', "In AD, but the scope can't be determined") };
   function migrationSection() {
     if (!M) return '';
     const r = M.EntraOnlyByReason || {};
@@ -149,19 +158,63 @@ body.embedded .rp-head { display: none; }
       <td class="mono small">${esc(u.AdDistinguishedName || u.OnPremisesDistinguishedName || '')}</td>
       <td class="small">${esc(V.fmtTime(u.LastSync))}</td></tr>`).join('');
     const rest = Math.min(only.length, M.EntraOnlyCount || only.length) - st.onlyLimit;
-    const more = rest > 0 ? `<div class="card-body"><button class="btn" data-more-only="1">${L(`さらに ${Math.min(PAGE, rest)} 人を表示（残り ${rest} 人）`, `Show ${Math.min(PAGE, rest)} more (${rest} left)`)}</button></div>` : '';
+    const more = rest > 0 ? `<div class="card-body"><button class="btn" data-more-only="1">${L(`さらに ${Math.min(PAGE, rest)} ${unitJa}を表示（残り ${rest} ${unitJa}）`, `Show ${Math.min(PAGE, rest)} more (${rest} left)`)}</button></div>` : '';
     const urows = un.map((a) => `<tr><td><b>${esc(a.Target)}</b></td><td class="mono small">${esc(a.Property)}</td><td class="num">${a.Users}</td><td class="small">${esc(V.arr(a.Samples).join(', '))}</td></tr>`).join('');
-    return `<section class="card"><div class="card-head"><h2>${L('Entra で同期しているのに、このルールでは同期の対象にならないユーザー', 'Users synced to Entra that these rules do not sync')}</h2><span class="badge b-plain">${L(`${M.EntraOnlyCount} 人`, `${M.EntraOnlyCount}`)}</span></div>
-      <div class="card-body muted" style="font-size:12.5px">${L(`Entra で同期しているユーザー（onPremisesSyncEnabled）${M.EntraSynced} 人のうち、このルールで同期の対象になるのは ${M.Matched} 人です。対象にならない人は、スコープ外 ${r.OutOfScope || 0} 人、読んだ AD に見つからない ${r.NotInAd || 0} 人、判定できない ${r.Unknown || 0} 人です。ソースアンカー（onPremisesImmutableId）で AD のユーザーと突き合わせています。${M.InScopeByJoin ? `このルールのスコープに入る AD のユーザーのうち、Entra にいない（新しく作られる）のは ${M.InScopeByJoin.None} 人、ソースアンカーは違うが UPN が同じユーザーがいるのは ${M.InScopeByJoin.UpnCandidate} 人です。` : ''}`,
+    const intro = G
+      ? L(`Entra で同期しているグループ（onPremisesSyncEnabled）${M.EntraSynced} 個のうち、このルールで同期の対象になるのは ${M.Matched} 個です。対象にならないのは、スコープ外 ${r.OutOfScope || 0} 個、読んだ AD に見つからない ${r.NotInAd || 0} 個、判定できない ${r.Unknown || 0} 個です。SID（onPremisesSecurityIdentifier）で AD のグループと突き合わせています。${M.InScopeByJoin ? `このルールのスコープに入る AD のグループのうち、Entra にない（新しく作られる）のは ${M.InScopeByJoin.None} 個です。` : ''}`,
+        `Of the ${M.EntraSynced} groups synced to Entra (onPremisesSyncEnabled), ${M.Matched} are synced by these rules. Not synced: ${r.OutOfScope || 0} out of scope, ${r.NotInAd || 0} not found in the AD that was read, ${r.Unknown || 0} can't be determined. Groups are matched with AD by SID (onPremisesSecurityIdentifier).${M.InScopeByJoin ? ` Of the AD groups in these rules' scope, ${M.InScopeByJoin.None} are not in Entra (they would be created).` : ''}`)
+      : null;
+    return `<section class="card"><div class="card-head"><h2>${K('Entra で同期しているのに、このルールでは同期の対象にならないユーザー', 'Users synced to Entra that these rules do not sync', 'Entra で同期しているのに、このルールでは同期の対象にならないグループ', 'Groups synced to Entra that these rules do not sync')}</h2><span class="badge b-plain">${L(`${M.EntraOnlyCount} ${unitJa}`, `${M.EntraOnlyCount}`)}</span></div>
+      <div class="card-body muted" style="font-size:12.5px">${intro ?? L(`Entra で同期しているユーザー（onPremisesSyncEnabled）${M.EntraSynced} 人のうち、このルールで同期の対象になるのは ${M.Matched} 人です。対象にならない人は、スコープ外 ${r.OutOfScope || 0} 人、読んだ AD に見つからない ${r.NotInAd || 0} 人、判定できない ${r.Unknown || 0} 人です。ソースアンカー（onPremisesImmutableId）で AD のユーザーと突き合わせています。${M.InScopeByJoin ? `このルールのスコープに入る AD のユーザーのうち、Entra にいない（新しく作られる）のは ${M.InScopeByJoin.None} 人、ソースアンカーは違うが UPN が同じユーザーがいるのは ${M.InScopeByJoin.UpnCandidate} 人です。` : ''}`,
         `Of the ${M.EntraSynced} users synced to Entra (onPremisesSyncEnabled), ${M.Matched} are synced by these rules. Not synced: ${r.OutOfScope || 0} out of scope, ${r.NotInAd || 0} not found in the AD that was read, ${r.Unknown || 0} can't be determined. Users are matched with AD by source anchor (onPremisesImmutableId).${M.InScopeByJoin ? ` Of the AD users in these rules' scope, ${M.InScopeByJoin.None} are not in Entra (they would be created) and ${M.InScopeByJoin.UpnCandidate} have a different source anchor but an Entra user with the same UPN.` : ''}`)}
-        ${M.EntraOnlyTruncated ? L(`一覧には先頭の ${only.length} 人だけを入れています。`, ` The list contains only the first ${only.length}.`) : ''}</div>
-      ${only.length ? `<table class="grid"><thead><tr><th>${L('Entra のユーザー', 'Entra user')}</th><th>${L('理由', 'Reason')}</th><th>${L('AD の DN（AD にいなければ Entra に記録された DN）', 'AD DN (if not in AD, the DN recorded in Entra)')}</th><th>${L('最後の同期', 'Last sync')}</th></tr></thead><tbody>${rows}</tbody></table>${more}` : `<div class="card-body"><div class="empty">${L('いません', 'None')}</div></div>`}
+        ${M.EntraOnlyTruncated ? L(`一覧には先頭の ${only.length} ${unitJa}だけを入れています。`, ` The list contains only the first ${only.length}.`) : ''}</div>
+      ${only.length ? `<table class="grid"><thead><tr><th>${K('Entra のユーザー', 'Entra user', 'Entra のグループ（onPremisesSamAccountName か表示名）', 'Entra group (onPremisesSamAccountName or display name)')}</th><th>${L('理由', 'Reason')}</th><th>${K('AD の DN（AD にいなければ Entra に記録された DN）', 'AD DN (if not in AD, the DN recorded in Entra)', 'AD の DN', 'AD DN')}</th><th>${L('最後の同期', 'Last sync')}</th></tr></thead><tbody>${rows}</tbody></table>${more}` : `<div class="card-body"><div class="empty">${L('いません', 'None')}</div></div>`}
     </section>
     <section class="card"><div class="card-head"><h2>${L('このルールのマッピングにないが、Entra に値がある属性', 'Attributes with values in Entra that no mapping in these rules writes')}</h2><span class="badge b-plain">${L(`${un.length} 個`, `${un.length}`)}</span></div>
-      <div class="card-body muted" style="font-size:12.5px">${L('同期の対象になるユーザーのうち、Entra に値がある人の数です。このルールに移ると、これらの値は更新されなくなります（消えはしません）。調べるのは、Graph の user のプロパティに当たる属性だけです（ディレクトリ拡張、manager、グループのメンバーは見ていません）。',
+      <div class="card-body muted" style="font-size:12.5px">${G ? L('同期の対象になるグループのうち、Entra に値があるグループの数です。このルールに移ると、これらの値は更新されなくなります（消えはしません）。調べるのは、Graph の group のプロパティに当たる属性だけです（ディレクトリ拡張は見ていません）。',
+        'The number of groups synced by these rules that have a value in Entra. After the move to these rules, these values are no longer updated (they are not removed). Only attributes that correspond to Graph group properties are checked (directory extensions are not).') : L('同期の対象になるユーザーのうち、Entra に値がある人の数です。このルールに移ると、これらの値は更新されなくなります（消えはしません）。調べるのは、Graph の user のプロパティに当たる属性だけです（ディレクトリ拡張、manager、グループのメンバーは見ていません）。',
         'The number of users synced by these rules who have a value in Entra. After the move to these rules, these values are no longer updated (they are not removed). Only attributes that correspond to Graph user properties are checked (directory extensions, manager, and group membership are not).')}</div>
-      ${un.length ? `<table class="grid attr-sum"><thead><tr><th>${L('属性', 'Attribute')}</th><th>${L('Graph のプロパティ', 'Graph property')}</th><th class="num">${L('値がある人数', 'Users with a value')}</th><th>${L('例', 'Examples')}</th></tr></thead><tbody>${urows}</tbody></table>` : `<div class="card-body"><div class="empty">${L('ありません', 'None')}</div></div>`}
+      ${un.length ? `<table class="grid attr-sum"><thead><tr><th>${L('属性', 'Attribute')}</th><th>${L('Graph のプロパティ', 'Graph property')}</th><th class="num">${K('値がある人数', 'Users with a value', '値があるグループの数', 'Groups with a value')}</th><th>${L('例', 'Examples')}</th></tr></thead><tbody>${urows}</tbody></table>` : `<div class="card-body"><div class="empty">${L('ありません', 'None')}</div></div>`}
     </section>`;
+  }
+
+  // 評価のしかた（Invoke-CssDiff の -EvaluationMode）と、式ごとの内訳。すべて API のときは出さない
+  const E = D.Evaluation || null;
+  const EVAL_STATUS = {
+    Simulated: ['b-ok', L('シミュレーション（標本は一致）', 'Simulated (samples matched)')],
+    Unverified: ['b-plain', L('シミュレーション（検算なし）', 'Simulated (not checked)')],
+    Cached: ['b-plain', L('保存した API の結果', 'Saved API results')],
+    Api: ['b-info', L('API で評価', 'Evaluated with the API')],
+    Partial: ['b-info', L('一部を API で評価', 'Partly evaluated with the API')],
+    Mismatch: ['b-error', L('標本が違った', 'Samples differed')],
+    Unsupported: ['b-error', L('評価できない', 'Not evaluated')],
+  };
+  function evalSection() {
+    if (!E || E.Mode === 'Api') return '';
+    const rows = V.objs(E.Expressions);
+    const mode = E.Mode === 'Sample' ? L(`標本を API で確かめ、残りはシミュレーション（式ごとに最大 ${E.SampleSize} 件）`, `Samples checked with the API, the rest simulated (up to ${E.SampleSize} per expression)`)
+      : E.Offline || !E.SampleSize ? L('シミュレーション（API で検算していない）', 'Simulation (not checked with the API)') : L(`シミュレーション（式ごとに ${E.SampleSize} 件を API で検算）`, `Simulation (${E.SampleSize} per expression checked with the API)`);
+    const why = E.Mode !== 'Sample' && (E.Offline || !E.SampleSize)
+      ? L('全員をローカルで評価（シミュレーション）しました。parseExpression では検算していません。シミュレーションできない式は、評価できない（エラー）として出しています。',
+        'Everyone was evaluated locally (simulation). Nothing was checked with parseExpression. Expressions that can\'t be simulated are shown as not evaluated (errors).')
+      : E.Mode === 'Sample'
+      ? L('全員をローカルで評価（シミュレーション）し、式ごとに入力の形の違うものを選んで parseExpression でも評価しました。標本がすべて一致した式は残りをシミュレーションの値にし、1 つでも違った式はすべて parseExpression で評価しています。',
+        'Everyone was evaluated locally (simulation), and for each expression, inputs of different shapes were also evaluated with parseExpression. If all samples of an expression matched, the rest use the simulated values; if any differed, the whole expression was evaluated with parseExpression.')
+      : L('全員をローカルで評価（シミュレーション）し、式ごとに少しだけ parseExpression で検算しました。違ったものは parseExpression の値を使っていますが、同じ式のほかの値はシミュレーションのままです。',
+        'Everyone was evaluated locally (simulation), and a few inputs per expression were checked with parseExpression. Those that differed use the parseExpression values, but the other values of the same expression are still simulated.');
+    const body = rows.map((r) => {
+      const s = EVAL_STATUS[r.Status] || ['b-plain', r.Status];
+      const ex = V.objs(r.Examples).map((x) => `<div class="sub">${esc(L(`入力 ${x.Input}: シミュレーション「${x.Simulated}」、API「${x.Api}」`, `Input ${x.Input}: simulated "${x.Simulated}", API "${x.Api}"`))}</div>`).join('');
+      const rs = V.arr(r.Reasons).map((x) => `<div class="sub">${esc(L(`シミュレーションできない: ${x}`, `Can't be simulated: ${x}`))}</div>`).join('');
+      return `<tr><td><b>${esc(V.arr(r.Targets).join(', '))}</b><div class="sub mono">${esc(String(r.Expression || '').slice(0, 200))}</div>${ex}${rs}</td>
+        <td><span class="badge ${s[0]}">${esc(s[1])}</span></td>${[r.Unique, r.Cached, r.Simulated, r.Api, r.Sampled].map((n) => `<td class="num${n ? '' : ' zero'}">${n}</td>`).join('')}
+        <td class="num${r.Mismatched ? '' : ' zero'}">${r.Mismatched ? `<span class="err">${r.Mismatched}</span>` : 0}</td></tr>`;
+    }).join('');
+    const badge = E.Mismatched ? `<span class="badge b-error">${L(`違った標本 ${E.Mismatched}`, `${E.Mismatched} samples differed`)}</span>` : '';
+    return `<section class="card"><div class="card-head"><h2>${L('評価のしかた', 'How the expressions were evaluated')}</h2>${badge}<span class="muted" style="font-size:12.5px">${esc(mode)}</span></div>
+      <div class="card-body muted" style="font-size:12.5px">${esc(why)} ${esc(L(`式と入力の組み合わせ ${E.Unique} 組のうち、保存した結果 ${E.Cached}、シミュレーション ${E.Simulated}、parseExpression ${E.Api}。シミュレーションできない組み合わせ ${E.Unsupported}。`,
+        `Of ${E.Unique} expression and input combinations: ${E.Cached} from saved results, ${E.Simulated} simulated, ${E.Api} with parseExpression. ${E.Unsupported} combinations can't be simulated.`))}</div>
+      <table class="grid attr-sum eval-sum"><thead><tr><th>${L('属性と式', 'Attribute and expression')}</th><th>${L('評価', 'Evaluation')}</th><th class="num">${L('組み合わせ', 'Combinations')}</th><th class="num">${L('保存した結果', 'Saved')}</th><th class="num">${L('シミュレーション', 'Simulated')}</th><th class="num">API</th><th class="num">${L('標本', 'Samples')}</th><th class="num">${L('違った標本', 'Differed')}</th></tr></thead><tbody>${body}</tbody></table></section>`;
   }
 
   function warnSection() {
@@ -174,9 +227,9 @@ body.embedded .rp-head { display: none; }
     const chips = present.map((c) => `<button class="chip${st.cats.has(c) ? ' on' : ''}" data-chip="${c}">${esc(V.CATS[c].label)} <span class="n">${users.filter((u) => u.Category === c).length}</span></button>`).join('');
     const attrOpts = [`<option value="">${L('すべての属性', 'All attributes')}</option>`].concat(targets.map((t) => `<option value="${esc(t)}"${st.attr === t ? ' selected' : ''}>${esc(t)}</option>`)).join('');
     return `<section class="card" id="users"><div class="card-head" style="flex-wrap:wrap">
-        <h2>${L('ユーザー', 'Users')}</h2>
+        <h2>${K('ユーザー', 'Users', 'グループ', 'Groups')}</h2>
         <div class="toolbar" style="flex:1">
-          <input type="search" id="q" placeholder="${esc(L('名前、UPN、DN で検索', 'Search by name, UPN, or DN'))}" value="${esc(st.q)}" style="width:240px">
+          <input type="search" id="q" placeholder="${esc(K('名前、UPN、DN で検索', 'Search by name, UPN, or DN', '名前、DN で検索', 'Search by name or DN'))}" value="${esc(st.q)}" style="width:240px">
           ${chips}
           <select id="attr" title="${esc(L('属性で絞る', 'Filter by attribute'))}">${attrOpts}</select>
           ${D.EntraCompared ? `<label class="check"><input type="checkbox" id="entra"${st.entra ? ' checked' : ''}>${migration ? L('Entra の今の値と違う', 'Differs from Entra') : L('Entra の値が変わる', 'Value in Entra changes')}</label>` : ''}
@@ -184,9 +237,10 @@ body.embedded .rp-head { display: none; }
           ${omitted ? '' : `<label class="check"><input type="checkbox" id="all"${st.all ? ' checked' : ''}>${L('変わらない属性も表示', 'Show unchanged attributes too')}</label>`}
           <span class="count" id="count"></span>
         </div></div>
-      ${omitted ? `<div class="card-body muted" style="font-size:12.5px;padding-top:0">${L('このレポートには、値の変わる属性と、変化のあるユーザーだけが入っています（変わらない属性と、変化なしのユーザーは件数だけ）。すべて入れるには、Invoke-CssDiff に -IncludeUnchanged を付けるか、Web UI の全体実行で「変わらない属性とユーザーも入れる」を選びます。',
+      ${omitted ? `<div class="card-body muted" style="font-size:12.5px;padding-top:0">${G ? L('このレポートには、値の変わる属性と、変化のあるグループだけが入っています（変わらない属性と、変化なしのグループは件数だけ）。すべて入れるには、Invoke-CssDiff に -IncludeUnchanged を付けるか、Web UI の全体実行で「変わらない属性とユーザーも入れる」を選びます。',
+        'This report contains only the attributes whose values change and the groups with changes (unchanged attributes and groups with no change are only counted). To include everything, run Invoke-CssDiff with -IncludeUnchanged, or select "Include unchanged attributes and users" in the Full run tab of the Web UI.') : L('このレポートには、値の変わる属性と、変化のあるユーザーだけが入っています（変わらない属性と、変化なしのユーザーは件数だけ）。すべて入れるには、Invoke-CssDiff に -IncludeUnchanged を付けるか、Web UI の全体実行で「変わらない属性とユーザーも入れる」を選びます。',
         'This report contains only the attributes whose values change and the users with changes (unchanged attributes and users with no change are only counted). To include everything, run Invoke-CssDiff with -IncludeUnchanged, or select "Include unchanged attributes and users" in the Full run tab of the Web UI.')}</div>` : ''}
-      <table class="grid users"><thead><tr><th style="width:150px">${L('分類', 'Category')}</th><th>${L('ユーザー', 'User')}</th><th>UPN</th><th>${L('値が変わる属性', 'Attributes that change')}</th><th>${L('Entra の値が変わる属性', 'Attributes that change in Entra')}</th><th>${L('紐付け', 'Matching')}</th></tr></thead>
+      <table class="grid users"><thead><tr><th style="width:150px">${L('分類', 'Category')}</th><th>${K('ユーザー', 'User', 'グループ', 'Group')}</th><th>${G ? 'DN' : 'UPN'}</th><th>${L('値が変わる属性', 'Attributes that change')}</th><th>${L('Entra の値が変わる属性', 'Attributes that change in Entra')}</th><th>${L('紐付け', 'Matching')}</th></tr></thead>
       <tbody id="ubody"></tbody></table></section>`;
   }
 
@@ -214,13 +268,13 @@ body.embedded .rp-head { display: none; }
     const list = users.filter(matches);
     const shown = list.slice(0, st.limit);
     document.getElementById('count').textContent = shown.length < list.length
-      ? L(`${list.length} / ${users.length} 人（先頭の ${shown.length} 人を表示）`, `${list.length} / ${users.length} users (showing the first ${shown.length})`)
-      : L(`${list.length} / ${users.length} 人`, `${list.length} / ${users.length} users`);
+      ? L(`${list.length} / ${users.length} ${unitJa}（先頭の ${shown.length} ${unitJa}を表示）`, `${list.length} / ${users.length} ${G ? 'groups' : 'users'} (showing the first ${shown.length})`)
+      : L(`${list.length} / ${users.length} ${unitJa}`, `${list.length} / ${users.length} ${G ? 'groups' : 'users'}`);
     const body = document.getElementById('ubody');
     if (!list.length) {
-      body.innerHTML = `<tr><td colspan="6"><div class="empty">${users.length ? L('条件に合うユーザーはいません', 'No users match the filters')
-        : omitted ? L('一覧に出すユーザーはいません（変化なしと、スコープ外のままのユーザーは件数だけ数えています）', 'No users to list (users with no change and users that stay out of scope are only counted)')
-          : L('一覧に出すユーザーはいません（スコープ外のままのユーザーは件数だけ数えています）', 'No users to list (users that stay out of scope are only counted)')}</div></td></tr>`;
+      body.innerHTML = `<tr><td colspan="6"><div class="empty">${users.length ? K('条件に合うユーザーはいません', 'No users match the filters', '条件に合うグループはありません', 'No groups match the filters')
+        : omitted ? K('一覧に出すユーザーはいません（変化なしと、スコープ外のままのユーザーは件数だけ数えています）', 'No users to list (users with no change and users that stay out of scope are only counted)', '一覧に出すグループはありません（変化なしと、スコープ外のままのグループは件数だけ数えています）', 'No groups to list (groups with no change and groups that stay out of scope are only counted)')
+          : K('一覧に出すユーザーはいません（スコープ外のままのユーザーは件数だけ数えています）', 'No users to list (users that stay out of scope are only counted)', '一覧に出すグループはありません（スコープ外のままのグループは件数だけ数えています）', 'No groups to list (groups that stay out of scope are only counted)')}</div></td></tr>`;
       return;
     }
     const rest = list.length - shown.length;
@@ -230,18 +284,18 @@ body.embedded .rp-head { display: none; }
       return `<tr class="clickable${open ? ' open' : ''}" data-dn="${esc(key)}">
           <td>${V.catBadge(u.Category)}</td>
           <td><b>${esc(u.SamAccountName || '')}</b>${u.DisplayName ? `<div class="sub">${esc(u.DisplayName)}</div>` : ''}</td>
-          <td>${esc(u.UserPrincipalName || '')}</td>
+          <td${G ? ' class="mono small" style="word-break:break-all;min-width:160px"' : ''}>${esc((G ? u.DistinguishedName : u.UserPrincipalName) || '')}</td>
           <td>${tags(u.ChangedAttributes, 'c-update')}${u.ErrorCount ? `<div class="err">${L(`評価エラー ${u.ErrorCount} 件`, `${u.ErrorCount} evaluation ${u.ErrorCount === 1 ? 'error' : 'errors'}`)}</div>` : ''}</td>
           <td>${D.EntraCompared ? tags(u.EntraChanges, 'b-warn') : `<span class="faint">${L('比べていない', 'Not compared')}</span>`}</td>
-          <td class="note">${esc(V.JOIN[u.Join] || u.Join || '')}</td>
+          <td class="note">${esc(V.joinLabel(u))}</td>
         </tr>${open ? `<tr><td colspan="6" class="detail">${V.userDetailHtml(u, { onlyChanges: !st.all })}</td></tr>` : ''}`;
-    }).join('') + (rest > 0 ? `<tr><td colspan="6" style="text-align:center"><button class="btn" data-more="1">${L(`さらに ${Math.min(PAGE, rest)} 人を表示（残り ${rest} 人）`, `Show ${Math.min(PAGE, rest)} more (${rest} remaining)`)}</button></td></tr>` : '');
+    }).join('') + (rest > 0 ? `<tr><td colspan="6" style="text-align:center"><button class="btn" data-more="1">${L(`さらに ${Math.min(PAGE, rest)} ${unitJa}を表示（残り ${rest} ${unitJa}）`, `Show ${Math.min(PAGE, rest)} more (${rest} remaining)`)}</button></td></tr>` : '');
   }
 
   function render() {
     st.limit = PAGE;
-    app.innerHTML = header() + tiles() + (migration ? '' : changeSection()) + warnSection() + checkSection() + migrationSection() + attrSection() + userSection() +
-      `<p class="footer">${L('このレポートには AD と Entra のユーザーの属性値が入っています。共有するときは注意してください。CloudSyncStaging で作成。', 'This report contains attribute values of users in AD and Entra. Take care when you share it. Created with CloudSyncStaging.')}</p>`;
+    app.innerHTML = header() + tiles() + (migration ? '' : changeSection()) + warnSection() + evalSection() + checkSection() + migrationSection() + attrSection() + userSection() +
+      `<p class="footer">${K('このレポートには AD と Entra のユーザーの属性値が入っています。共有するときは注意してください。CloudSyncStaging で作成。', 'This report contains attribute values of users in AD and Entra. Take care when you share it. Created with CloudSyncStaging.', 'このレポートには AD と Entra のグループの属性値（メンバーを含む）が入っています。共有するときは注意してください。CloudSyncStaging で作成。', 'This report contains attribute values of groups in AD and Entra, including members. Take care when you share it. Created with CloudSyncStaging.')}</p>`;
     renderUsers();
   }
 

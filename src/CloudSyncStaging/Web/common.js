@@ -64,7 +64,14 @@ const CssView = (() => {
     SourceAnchor: L('ソースアンカーで一致', 'Matched by source anchor'),
     UpnCandidate: L('UPN が同じユーザーがいる', 'A user with the same UPN exists'),
     None: L('Entra に一致するユーザーなし', 'No matching user in Entra'),
+    Sid: L('SID で一致', 'Matched by SID'),
   };
+  // グループ（AD の objectClass が group）か。差分の結果の ObjectType は AD の種類（group、user、inetOrgPerson）
+  const isGroup = (u) => String((u && u.ObjectType) || '').toLowerCase() === 'group';
+  function joinLabel(u) {
+    if (isGroup(u) && u.Join === 'None') return L('Entra に一致するグループなし', 'No matching group in Entra');
+    return JOIN[u.Join] || u.Join || '';
+  }
   const CHANGE = {
     ExpressionChanged: L('式の変更', 'Expression changed'),
     Added: L('マッピングの追加', 'Mapping added'),
@@ -190,6 +197,15 @@ const CssView = (() => {
   }
 
   function categoryMessage(u) {
+    if (isGroup(u)) {
+      switch (u.Category) {
+        case 'Create': return u.EntraId
+          ? L('変更後のルールで新しくスコープに入ります。Entra に同じ SID のグループがあるので、そのグループに紐付くとみられます。', 'Comes into scope under the proposed rules. A group with the same SID exists in Entra, so it is likely to be matched to that group.')
+          : L('変更後のルールで新しくスコープに入ります。同期すると Entra にグループが作られます。', 'Comes into scope under the proposed rules. Syncing will create a group in Entra.');
+        case 'Delete': return L('変更後のルールではスコープ外になります。同期すると、Entra のグループは削除の対象になります。', 'Goes out of scope under the proposed rules. Syncing will make the group in Entra a target for deletion.');
+        default: break;
+      }
+    }
     switch (u.Category) {
       case 'Create': return u.EntraId
         ? L('変更後のルールで新しくスコープに入ります。Entra に同じソースアンカーのユーザーがいるので、そのユーザーに紐付きます。', 'Comes into scope under the proposed rules. A user with the same source anchor exists in Entra, so it will be matched to that user.')
@@ -203,15 +219,16 @@ const CssView = (() => {
   }
 
   function userDetailHtml(u, opts = {}) {
-    const join = `${esc(JOIN[u.Join] || u.Join || '')}${u.EntraId ? ` <span class="mono faint">${esc(u.EntraId)}</span>` : ''}`;
+    const group = isGroup(u);
+    const join = `${esc(joinLabel(u))}${u.EntraId ? ` <span class="mono faint">${esc(u.EntraId)}</span>` : ''}`;
     return `<p style="margin:0 0 10px">${catBadge(u.Category)} <span class="muted">${esc(categoryMessage(u))}</span></p>
       <dl class="kv">
         <dt>DN</dt><dd class="mono">${esc(u.DistinguishedName)}</dd>
-        <dt>UPN</dt><dd>${esc(u.UserPrincipalName || '')}</dd>
+        ${group ? '' : `<dt>UPN</dt><dd>${esc(u.UserPrincipalName || '')}</dd>`}
         <dt>${L('スコープ', 'Scope')}</dt><dd><span class="scope-row">${L('変更前', 'Before')} ${scopeHtml(u.InScopeBefore, u.ScopeReasonBefore)} <span class="arrow">→</span> ${L('変更後', 'After')} ${scopeHtml(u.InScopeAfter, u.ScopeReasonAfter)}</span></dd>
         <dt>${L('紐付け', 'Matching')}</dt><dd>${join}${u.JoinNote ? `<div class="note">${esc(u.JoinNote)}</div>` : ''}</dd>
         ${u.EntraLastSync ? `<dt>${L('Entra の最終同期', 'Last sync in Entra')}</dt><dd>${esc(fmtTime(u.EntraLastSync))}</dd>` : ''}
-        <dt>${L('ソースアンカー', 'Source anchor')}</dt><dd class="mono">${esc(u.SourceAnchor || '')}</dd>
+        <dt>${group ? L('SID（Entra の onPremisesSecurityIdentifier と突き合わせる）', 'SID (matched against onPremisesSecurityIdentifier in Entra)') : L('ソースアンカー', 'Source anchor')}</dt><dd class="mono">${esc(u.SourceAnchor || '')}</dd>
       </dl>
       ${(u.Category === 'Delete' || u.Category === 'OutOfScope') && !(u.Attributes || []).length ? '' : attrTableHtml(u.Attributes, opts)}`;
   }
@@ -255,7 +272,8 @@ const CssView = (() => {
       body = `<span class="lab">${L('変更', 'Change')}</span><div>${esc(c.Before)} <span class="arrow">→</span> ${esc(c.After)}</div>`;
     }
     const target = c.Kind === 'Mapping' ? c.Target : (c.Change === 'ScopeFilter' || c.Change === 'Enabled' ? `object mapping: ${c.Target}` : '');
-    return `<div class="change"><div class="ch-head"><span class="badge ${c.Kind === 'Mapping' ? 'b-info' : 'c-update'}">${esc(title)}</span>${target ? `<b>${esc(target)}</b>` : ''}</div>
+    const kind = c.ObjectType === 'Group' ? `<span class="badge b-plain">${L('グループ', 'Group')}</span>` : '';
+    return `<div class="change"><div class="ch-head">${kind}<span class="badge ${c.Kind === 'Mapping' ? 'b-info' : 'c-update'}">${esc(title)}</span>${target ? `<b>${esc(target)}</b>` : ''}</div>
       <div class="ch-body">${body}</div></div>`;
   }
 
@@ -295,5 +313,5 @@ const CssView = (() => {
   // 読み込んだときに保存してある表示の色を当てる（レポートは head で親の画面の色を先に当てている）
   if (!document.documentElement.dataset.colorMode) applyColorMode(getColorMode());
 
-  return { CATS, CAT_ORDER, JOIN, icon, fillIcons, getColorMode, setColorMode, applyColorMode, esc, arr, sameVals, valsHtml, catBadge, statusBadge, entraBadge, fmtTime, scopeHtml, attrTableHtml, userDetailHtml, changeHtml, markDiff, objs, checkLevel, checksHtml, checkCounts };
+  return { CATS, CAT_ORDER, JOIN, isGroup, joinLabel, icon, fillIcons, getColorMode, setColorMode, applyColorMode, esc, arr, sameVals, valsHtml, catBadge, statusBadge, entraBadge, fmtTime, scopeHtml, attrTableHtml, userDetailHtml, changeHtml, markDiff, objs, checkLevel, checksHtml, checkCounts };
 })();

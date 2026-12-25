@@ -43,8 +43,16 @@
 
 <nav class="tabs" role="tablist">
   <button class="tab on" data-tab="editor" role="tab" data-icon="code" data-en="Expression editor">式エディター</button>
-  <button class="tab" data-tab="unit" role="tab" data-icon="person" data-en="Single-user test">単体テスト</button>
+  <button class="tab" data-tab="unit" role="tab" data-icon="person"><span id="tab-unit-label" data-en="Single-user test">単体テスト</span></button>
   <button class="tab" data-tab="run" role="tab" data-icon="people" data-en="Full run">全体実行</button>
+  <div class="spacer"></div>
+  <div class="kind-switch" role="group" aria-label="評価するオブジェクト" data-en-aria-label="Objects to evaluate">
+    <span class="muted small" data-en="Objects">対象</span>
+    <div class="seg-group">
+      <button type="button" class="seg on" data-kind="user" data-icon="person" aria-pressed="true" data-en="Users">ユーザー</button>
+      <button type="button" class="seg" data-kind="group" data-icon="people" aria-pressed="false" title="グループのマッピング（AD の group から Entra の Group）を編集し、評価します" data-en-title="Edits and evaluates the group mappings (AD group to Entra Group)" data-en="Groups">グループ</button>
+    </div>
+  </div>
 </nav>
 
 <main>
@@ -82,7 +90,7 @@
             <div class="builder" id="ed-builder" hidden></div>
           </div>
           <div class="field">
-            <div class="flabel" data-en="Sample user">サンプルのユーザー</div>
+            <div class="flabel" id="ed-sample-label" data-en="Sample user">サンプルのユーザー</div>
             <div class="sample-row"><div class="picker-host" id="ed-picker"></div><span id="ed-scope" class="scope-row"></span></div>
           </div>
           <div class="result" id="ed-result"></div>
@@ -95,8 +103,8 @@
   <section class="pane" id="pane-unit" hidden>
     <div class="card">
       <div class="card-head">
-        <h2 data-en="Single-user test">単体テスト</h2>
-        <span class="muted small" data-en="Checks the scope, matching, and before and after values of each attribute for one user">ユーザー 1 人について、スコープ、紐付け、属性ごとの変更前後を調べます</span>
+        <h2 id="unit-title" data-en="Single-user test">単体テスト</h2>
+        <span class="muted small" id="unit-desc" data-en="Checks the scope, matching, and before and after values of each attribute for one user">ユーザー 1 人について、スコープ、紐付け、属性ごとの変更前後を調べます</span>
       </div>
       <div class="card-body">
         <div class="toolbar">
@@ -120,12 +128,13 @@
         <span class="muted small" id="check-prog"></span>
         <button class="btn" id="check-start" data-icon="shield-check" data-en="Check">点検する</button>
       </div>
+      <div class="card-body muted small" id="check-kind-note" hidden></div>
       <div class="card-body" id="check-result" hidden></div>
     </div>
     <div class="card">
       <div class="card-head">
         <h2 data-en="Full run">全体実行</h2>
-        <span class="muted small" data-en="Evaluates everyone who could be in scope and creates a diff report (HTML, JSON, CSV)">スコープに入りうる全員を評価し、差分のレポート（HTML、JSON、CSV）を作ります</span>
+        <span class="muted small" id="run-desc" data-en="Evaluates everyone who could be in scope and creates a diff report (HTML, JSON, CSV)">スコープに入りうる全員を評価し、差分のレポート（HTML、JSON、CSV）を作ります</span>
       </div>
       <div class="card-body">
         <div class="toolbar">
@@ -134,6 +143,19 @@
           <label class="check" data-en="Include unchanged attributes and users" title="既定では、値の変わる属性と、一覧に出すユーザーだけをレポートに入れます。人数が多いと、レポートが大きくなります" data-en-title="By default, the report contains only the attributes whose values change and the users to list. With many users, the report gets large"><input type="checkbox" id="run-unchanged">変わらない属性とユーザーも入れる</label>
           <button class="btn primary" id="run-start" data-icon="play" data-en="Start full run">全体実行</button>
         </div>
+        <div class="toolbar" style="margin-top:10px">
+          <label class="check" data-en="Evaluation" title="関数の式を、parseExpression（API）で評価するか、ローカルで評価（シミュレーション）するかを選びます。保存した API の結果があれば、どれでもそれを使います" data-en-title="Choose whether function expressions are evaluated with parseExpression (the API) or locally (simulation). Saved API results are used in every mode">評価のしかた
+            <select id="run-mode">
+              <option value="Api" data-en="All with the API (reliable, but slow for many users)">すべて API で評価する（確かだが、人数が多いと時間がかかる）</option>
+              <option value="Sample" data-en="Check samples with the API, simulate the rest">標本を API で確かめ、残りはシミュレーション</option>
+              <option value="Simulate" data-en="Simulate, check a few with the API">シミュレーションし、少しだけ API で検算する</option>
+            </select></label>
+          <label class="check" data-en="Samples per expression" title="式ごとに API で確かめる数。空なら、標本のモードは 20、シミュレーションは 5。シミュレーションで 0 にすると検算しません" data-en-title="How many inputs per expression are checked with the API. If empty, 20 for the sample mode and 5 for the simulation. With 0 in the simulation, nothing is checked">式ごとの標本
+            <input type="text" id="run-sample" inputmode="numeric" placeholder="20" style="width:64px" spellcheck="false"></label>
+          <label class="check" data-en="OU to evaluate" title="評価するユーザーを、この OU の中に絞ります（DN。; で区切って複数）。空ならスコープに入りうる全員です。人数が多いときは、すべて API で評価する前に絞ることを勧めます" data-en-title="Narrows the users to evaluate to these OUs (DNs, separated by ;). If empty, everyone who could be in scope. With many users, narrowing them is recommended before evaluating everything with the API">対象の OU
+            <input type="text" id="run-ou" placeholder="OU=Pilot,DC=contoso,DC=com（空ならスコープ全体）" data-en-placeholder="OU=Pilot,DC=contoso,DC=com (empty: the whole scope)" style="width:340px" spellcheck="false"></label>
+        </div>
+        <div class="muted small" id="run-mode-help" style="margin-top:6px"></div>
       </div>
       <div class="card-body" id="run-progress" hidden></div>
       <div id="run-result"></div>

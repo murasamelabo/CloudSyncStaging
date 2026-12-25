@@ -312,14 +312,21 @@ Test-It '[属性] だけの式と変数だけの式は、parseExpression を呼�
         Assert-Equal 'Constant:%DomainFQDN%' (ConvertTo-CssMappingSourceJson '%DomainFQDN%' | ConvertFrom-Json | ForEach-Object { "$($_.type):$($_.name)" })
     }
 }
-Test-It 'IIF の空の引数は目印の文字列にして送る（ほかの関数の空の引数と、文字列の中はそのまま）' {
+Test-It 'IIF の空の引数は目印にして送る（IIF の枝だけを通るときは文字列、ほかの関数の中は入力にない属性。ほかの関数の空の引数と、文字列の中はそのまま）' {
     InModule {
         $lp = 'IIF(IsPresent([pwdLastSet]), FormatDateTime(DateFromNum([pwdLastSet]), "RoundtripKind", , "yyyyMMddHHmmss.0Z"), )'
         $r = ConvertTo-CssParseableExpression $lp
         Assert-Equal 'True' "$($r.Rewritten)"
         Assert-Equal 'IIF(IsPresent([pwdLastSet]), FormatDateTime(DateFromNum([pwdLastSet]), "RoundtripKind", , "yyyyMMddHHmmss.0Z"),  "__CSS_NO_VALUE__")' $r.Expression '既定の LastPasswordChangeTimestamp'
         Assert-Equal 'IIF([a]="x",  "__CSS_NO_VALUE__", "b")' (ConvertTo-CssParseableExpression 'IIF([a]="x", , "b")').Expression '途中の空の引数'
-        Assert-Equal 'Join(",", IIF(IsPresent([a]), [a],  "__CSS_NO_VALUE__"), "z")' (ConvertTo-CssParseableExpression 'Join(",", IIF(IsPresent([a]), [a], ), "z")').Expression '入れ子'
+        $c = ConvertTo-CssParseableExpression 'Join(",", IIF(IsPresent([a]), [a], ), "z")'
+        Assert-Equal 'Join(",", IIF(IsPresent([a]), [a],  [__CSS_NO_VALUE__]), "z")|True' "$($c.Expression)|$($c.Nested)" 'ほかの関数の中は、入力にない属性'
+        $c = ConvertTo-CssParseableExpression 'Coalesce(IIF([c]="1", IIF(IsPresent([a]), [a], ), ), [b])'
+        Assert-Equal 'Coalesce(IIF([c]="1", IIF(IsPresent([a]), [a],  [__CSS_NO_VALUE__]),  [__CSS_NO_VALUE__]), [b])' $c.Expression 'Coalesce の中'
+        $c = ConvertTo-CssParseableExpression 'IIF([c]="1", IIF(IsPresent([a]), [a], ), "x")'
+        Assert-Equal 'IIF([c]="1", IIF(IsPresent([a]), [a],  "__CSS_NO_VALUE__"), "x")|False' "$($c.Expression)|$($c.Nested)" 'IIF の枝の中の IIF は文字列'
+        $c = ConvertTo-CssParseableExpression 'IIF(IIF([c]="1", "True", )="True", "y", "n")'
+        Assert-Equal 'IIF(IIF([c]="1", "True",  [__CSS_NO_VALUE__])="True", "y", "n")' $c.Expression 'IIF の条件の中は属性'
         foreach ($e in 'Join(",", "a", )', 'FormatDateTime([x], , "yyyy", "yyyy")', 'Join("", "IIF(a, , )", [x])', 'IIF(IsPresent([a]), "a", "b")', '[a,b]', 'iif ([a]="1", "y", "n")') {
             $c = ConvertTo-CssParseableExpression $e
             Assert-Equal "False|$e" "$($c.Rewritten)|$($c.Expression)" $e
@@ -858,6 +865,20 @@ Test-It '単体テストの結果にも、評価のときの警告を入れる' 
         Assert-True (@($job.Result.warnings) -like '*スコープの次の場所*') (@($job.Result.warnings) -join ' / ')
     }
     finally { $script:WebShared.AdSnapshotPath = $old; $script:WebShared.AdCache = $null }
+}
+Test-It 'ジョブの状態: 評価の実行空間が進み具合のキーを足しているあいだに読んでも失敗しない' {
+    $r = InModule {
+        $prog = [hashtable]::Synchronized(@{ Phase = 'x' })
+        $shared = @{ Job = [hashtable]::Synchronized(@{ Id = '1'; Kind = 'diff'; State = 'running'; Progress = $prog; Log = $null }) }
+        $ps = [powershell]::Create().AddScript({ param($p) for ($i = 0; $i -lt 60000; $i++) { $p["k$($i % 50)"] = $i; if ($i % 50 -eq 49) { foreach ($n in 0..49) { $p.Remove("k$n") } } } }).AddArgument($prog)
+        $h = $ps.BeginInvoke()
+        $ok = 0; $fail = 0
+        try { while (-not $h.IsCompleted) { try { $null = Get-CssWebJob $shared; $ok++ } catch { $fail++ } } }
+        finally { $null = $ps.EndInvoke($h); $ps.Dispose() }
+        [pscustomobject]@{ Ok = $ok; Fail = $fail }
+    }
+    Assert-Equal 0 $r.Fail "読めた $($r.Ok) 回"
+    Assert-True ($r.Ok -gt 0) '読めた回数'
 }
 Test-It '単体テストは別の実行空間で動かす。実行中は次を始めない。属性名でないものは捨てる' {
     $s = $script:WebShared

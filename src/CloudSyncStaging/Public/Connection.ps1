@@ -12,6 +12,8 @@ function Connect-CssGraph {
         リダイレクト URI（モバイル アプリケーションとデスクトップ アプリケーション）に http://localhost が要る
         （tools/Register-CssApp.ps1 が設定する）。デバイスコードでサインインするには、パブリック クライアント フローの許可が要る。
         委任のスコープは既定で Synchronization.ReadWrite.All、Application.Read.All、User.Read.All。
+        グループを評価する（Invoke-CssDiff -ObjectType Group など）ときは -IncludeGroups を付け、GroupMember.Read.All も求める
+        （アプリ登録にこのアクセス許可と管理者の同意が要る。tools/Register-CssApp.ps1 -IncludeGroups で足せる）。
         構成が複数あるときは -ServicePrincipalId で選ぶ。トークンはメモリーにだけ置き、表示しない。
         By default, opens the Microsoft sign-in page in the default browser. After you sign in, the browser comes back to
         http://localhost:<free port>, which is received on this PC and turned into a token (authorization code + PKCE,
@@ -21,11 +23,15 @@ function Connect-CssGraph {
         http://localhost as a redirect URI (Mobile and desktop applications), which tools/Register-CssApp.ps1 sets.
         To sign in with a device code, public client flows must be allowed.
         The default delegated scopes are Synchronization.ReadWrite.All, Application.Read.All, and User.Read.All.
+        To evaluate groups (Invoke-CssDiff -ObjectType Group and so on), add -IncludeGroups to also request GroupMember.Read.All
+        (the app registration needs this permission with admin consent; tools/Register-CssApp.ps1 -IncludeGroups adds it).
         If there's more than one configuration, choose one with -ServicePrincipalId. The token is kept only in memory and is never shown.
     .EXAMPLE
         Connect-CssGraph -TenantId <テナント ID> -ClientId <アプリ ID>
     .EXAMPLE
         Connect-CssGraph -TenantId <テナント ID> -ClientId <アプリ ID> -UseDeviceCode
+    .EXAMPLE
+        Connect-CssGraph -TenantId <テナント ID> -ClientId <アプリ ID> -IncludeGroups
     #>
     [CmdletBinding()]
     param(
@@ -33,8 +39,10 @@ function Connect-CssGraph {
         [Parameter(Mandatory)][string]$ClientId,
         [string[]]$Scopes = $script:CssDefaultScopes,
         [string]$ServicePrincipalId,
-        [switch]$UseDeviceCode
+        [switch]$UseDeviceCode,
+        [switch]$IncludeGroups
     )
+    if ($IncludeGroups -and $Scopes -notcontains $script:CssGroupScope) { $Scopes = @($Scopes) + $script:CssGroupScope }
     $scopeText = (($Scopes | ForEach-Object { "https://graph.microsoft.com/$_" }) + 'offline_access') -join ' '
     $token = if ($UseDeviceCode) { Get-CssDeviceCodeToken -TenantId $TenantId -ClientId $ClientId -ScopeText $scopeText -LoginEndpoint $script:CssLoginEndpoint }
     else { Get-CssBrowserToken -TenantId $TenantId -ClientId $ClientId -ScopeText $scopeText -LoginEndpoint $script:CssLoginEndpoint }

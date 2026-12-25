@@ -8,6 +8,20 @@
 
 $script:CssUserTargetObject = 'User'
 
+# 評価するオブジェクトの種類。Target は Entra 側の object mapping の targetObjectName、Sources は AD 側の sourceObjectName
+# （User は users と inetOrgPersons の 2 つ、Group は groups の 1 つ）
+$script:CssObjectKinds = [ordered]@{
+    User  = [pscustomobject]@{ Target = 'User'; Sources = @('user', 'inetOrgPerson') }
+    Group = [pscustomobject]@{ Target = 'Group'; Sources = @('group') }
+}
+
+function Get-CssKindTarget {
+    <# オブジェクトの種類（User、Group）の、Entra 側の targetObjectName #>
+    param([string]$Kind = 'User')
+    if (-not $script:CssObjectKinds.Contains($Kind)) { throw (Get-CssText "オブジェクトの種類が違います: $Kind（User か Group）" "Unknown object type: $Kind (User or Group)") }
+    $script:CssObjectKinds[$Kind].Target
+}
+
 function Get-CssSourceAttributeName {
     <# マッピングの source（attributeMappingSource の JsonNode）が参照している属性の名前を集める #>
     param([System.Text.Json.Nodes.JsonNode]$Source)
@@ -24,27 +38,29 @@ function Get-CssSourceAttributeName {
 }
 
 function Get-CssUserRule {
-    <# synchronizationRules のうち、User 向けの object mapping を持つルール（Cloud Sync では 1 つ） #>
-    param([System.Text.Json.Nodes.JsonNode]$Node)
+    <# synchronizationRules のうち、User 向け（-Kind Group なら Group 向け）の object mapping を持つルール（Cloud Sync では 1 つ） #>
+    param([System.Text.Json.Nodes.JsonNode]$Node, [string]$Kind = 'User')
+    $target = Get-CssKindTarget $Kind
     foreach ($rule in $Node['synchronizationRules'].AsArray()) {
         foreach ($om in $rule['objectMappings'].AsArray()) {
             # JsonObject は列挙できるので、配列で包んで返す（そのまま返すと中身のキーと値に分かれる）
-            if ("$($om['targetObjectName'])" -eq $script:CssUserTargetObject) { return , $rule }
+            if ("$($om['targetObjectName'])" -eq $target) { return , $rule }
         }
     }
-    throw (Get-CssText 'スキーマに User 向けの object mapping がありません' 'The schema has no object mapping for User')
+    throw (Get-CssText "スキーマに $target 向けの object mapping がありません" "The schema has no object mapping for $target")
 }
 
 function ConvertTo-CssSchemaModel {
     <#
     .SYNOPSIS
         スキーマの JSON から、評価に使う形を作る。
-        ObjectMappings: sourceObjectName（user、inetOrgPerson）ごとの Enabled、Scope、Mappings
+        ObjectMappings: sourceObjectName（user、inetOrgPerson。-Kind Group なら group）ごとの Enabled、Scope、Mappings
         Effective: ターゲット属性ごとの実際の式（2 つの object mapping の式が違えば Coalesce でまとめる）
     #>
-    param([Parameter(Mandatory)][string]$Json, [string]$Label = '')
+    param([Parameter(Mandatory)][string]$Json, [string]$Label = '', [ValidateSet('User', 'Group')][string]$Kind = 'User')
+    $targetObject = Get-CssKindTarget $Kind
     $node = [System.Text.Json.Nodes.JsonNode]::Parse($Json)
-    $rule = Get-CssUserRule $node
+    $rule = Get-CssUserRule $node -Kind $Kind
     $containers = @()
     if ($rule['containerFilter'] -and $rule['containerFilter']['includedContainers']) {
         $containers = @($rule['containerFilter']['includedContainers'].AsArray() | ForEach-Object { "$_" } | Where-Object { $_ })
@@ -59,7 +75,7 @@ function ConvertTo-CssSchemaModel {
     # スコープの設定を 1 つの文字列にしたもの。変更前と変更後で同じなら、スコープの判定は 1 回でよい（Test-CssSameScope）
     $scopeParts = [System.Collections.Generic.List[object]]::new()
     foreach ($om in $rule['objectMappings'].AsArray()) {
-        if ("$($om['targetObjectName'])" -ne $script:CssUserTargetObject) { continue }
+        if ("$($om['targetObjectName'])" -ne $targetObject) { continue }
         $sourceName = "$($om['sourceObjectName'])"
         $mappings = [ordered]@{}
         foreach ($am in $om['attributeMappings'].AsArray()) {
@@ -82,7 +98,7 @@ function ConvertTo-CssSchemaModel {
         $scopeJson = $null
         if ($om['scope'] -and $om['scope']['inputFilterGroups']) {
             $scopeJson = $om['scope']['inputFilterGroups'].ToJsonString()
-            $scopeGroups = @($scopeJson | ConvertFrom-Json -Depth 50)
+            $scopeGroups = @($scopeJson | ConvertFrom-Json -Depth 50 -DateKind String)
         }
         $objectMappings[$sourceName] = [pscustomobject]@{
             SourceObject    = $sourceName
@@ -145,6 +161,7 @@ function ConvertTo-CssSchemaModel {
 
     [pscustomobject]@{
         Label           = $Label
+        Kind            = $Kind
         Json            = $Json
         Version         = "$($node['version'])"
         SourceAttributes = @($sourceAttributes.Values | Sort-Object Name)
@@ -159,9 +176,9 @@ function ConvertTo-CssSchemaModel {
 
 function Read-CssSchemaModel {
     <# ファイルからスキーマを読み、モデルにする #>
-    param([Parameter(Mandatory)][string]$Path, [string]$Label)
+    param([Parameter(Mandatory)][string]$Path, [string]$Label, [ValidateSet('User', 'Group')][string]$Kind = 'User')
     $full = (Resolve-Path -LiteralPath $Path).ProviderPath
-    $model = ConvertTo-CssSchemaModel -Json ([System.IO.File]::ReadAllText($full)) -Label $(if ($Label) { $Label } else { Split-Path $full -Leaf })
+    $model = ConvertTo-CssSchemaModel -Json ([System.IO.File]::ReadAllText($full)) -Label $(if ($Label) { $Label } else { Split-Path $full -Leaf }) -Kind $Kind
     $model | Add-Member -NotePropertyName Path -NotePropertyValue $full
     $model
 }
@@ -221,12 +238,14 @@ function Edit-CssUserMappingNode {
         [string]$SourceJson,
         [string]$FlowType,
         [string]$DefaultValue,
-        [switch]$Remove
+        [switch]$Remove,
+        [ValidateSet('User', 'Group')][string]$Kind = 'User'
     )
-    $rule = Get-CssUserRule $Node
+    $rule = Get-CssUserRule $Node -Kind $Kind
+    $targetObject = Get-CssKindTarget $Kind
     $changed = 0
     foreach ($om in $rule['objectMappings'].AsArray()) {
-        if ("$($om['targetObjectName'])" -ne $script:CssUserTargetObject) { continue }
+        if ("$($om['targetObjectName'])" -ne $targetObject) { continue }
         $list = $om['attributeMappings'].AsArray()
         $existing = $null
         foreach ($am in $list) { if ("$($am['targetAttributeName'])" -ceq $TargetAttribute) { $existing = $am; break } }
@@ -293,5 +312,24 @@ function Compare-CssSchemaModel {
         $be = if ($bo) { $bo.Enabled } else { $false }
         $ae = if ($ao) { $ao.Enabled } else { $false }
         if ($be -ne $ae) { [pscustomobject]@{ Kind = 'Scope'; Change = 'Enabled'; Target = $s; Before = "$be"; After = "$ae"; Detail = $null } }
+    }
+}
+
+function Compare-CssSchemaJson {
+    <#
+        2 つのスキーマの JSON を比べ、変わったマッピングとスコープの設定を返す（ユーザーと、両方にあればグループ）。
+        変更には ObjectType（User か Group）を付ける。OU とグループのスコープはルールに 1 つなので、ユーザーの分だけ返す
+    #>
+    param([Parameter(Mandatory)][string]$BeforeJson, [Parameter(Mandatory)][string]$AfterJson)
+    foreach ($c in @(Compare-CssSchemaModel -Before (ConvertTo-CssSchemaModel -Json $BeforeJson) -After (ConvertTo-CssSchemaModel -Json $AfterJson))) {
+        $c | Add-Member -NotePropertyName ObjectType -NotePropertyValue 'User' -PassThru
+    }
+    $gb = $null; $ga = $null
+    try { $gb = ConvertTo-CssSchemaModel -Json $BeforeJson -Kind Group } catch { $gb = $null }
+    try { $ga = ConvertTo-CssSchemaModel -Json $AfterJson -Kind Group } catch { $ga = $null }
+    if (-not $gb -or -not $ga) { return }
+    foreach ($c in @(Compare-CssSchemaModel -Before $gb -After $ga)) {
+        if ($c.Change -in 'ContainerFilter', 'GroupFilter') { continue }
+        $c | Add-Member -NotePropertyName ObjectType -NotePropertyValue 'Group' -PassThru
     }
 }

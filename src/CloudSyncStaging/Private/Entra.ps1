@@ -42,11 +42,12 @@ function Get-CssEntraSelect {
 }
 
 function Get-CssEntraValue {
-    <# Entra のユーザーから、ターゲット属性に当たる値を返す。比べられない属性は Mapped=false #>
-    param($User, [string]$Target)
-    if (-not $script:CssEntraPropertyMap.Contains($Target)) { return [pscustomobject]@{ Mapped = $false; Values = $null } }
+    <# Entra のユーザー（-Kind Group ならグループ）から、ターゲット属性に当たる値を返す。比べられない属性は Mapped=false #>
+    param($User, [string]$Target, [string]$Kind = 'User')
+    $map = if ($Kind -eq 'Group') { $script:CssEntraGroupPropertyMap } else { $script:CssEntraPropertyMap }
+    if (-not $map.Contains($Target)) { return [pscustomobject]@{ Mapped = $false; Values = $null } }
     $v = $User
-    foreach ($part in ($script:CssEntraPropertyMap[$Target] -split '\.')) {
+    foreach ($part in ($map[$Target] -split '\.')) {
         if ($null -eq $v) { break }
         $p = $v.PSObject.Properties[$part]
         $v = if ($p) { $p.Value } else { $null }
@@ -93,7 +94,7 @@ function Get-CssEntraUserIndex {
             foreach ($u in (Invoke-CssGraphPagedGet -Path "/v1.0/users?`$filter=$q&`$select=$select" -What (Get-CssText 'Entra のユーザーの取得' 'Getting Entra users'))) { & $add $u }
         }
     }
-    [pscustomobject]@{ ByAnchor = $byAnchor; ByUpn = $byUpn; Mode = $Mode; All = $(if ($all) { $all.ToArray() } else { $null }) }
+    [pscustomobject]@{ Kind = 'User'; ByAnchor = $byAnchor; ByUpn = $byUpn; Mode = $Mode; All = $(if ($all) { $all.ToArray() } else { $null }) }
 }
 
 function Test-CssValueEqual {

@@ -94,7 +94,7 @@ function Get-CssScopeCheck {
             if ($grpUsers[$g] -eq 0) { $empty.Add((Get-CssText "グループ: $g" "Group: $g")) }
         }
         if ($missing.Count) {
-            $checks.Add((New-CssCheck -Id 'scope-missing' -Level Error -Title $title -Items $missing -Source $script:CssLearnLimitsUrl -Detail (Get-CssText 'AD にありません。名前を変えたか、移したか、消した可能性があります。同期ジョブはこれに気づかず、正常のままです。スコープの設定を今の DN に直してください' 'Not found in AD. They may have been renamed, moved, or deleted. The sync job does not notice this and stays healthy. Update the scope settings to the current DNs')))
+            $checks.Add((New-CssCheck -Id 'scope-missing' -Level Error -Title $title -Items $missing -Source $script:CssLearnLimitsUrl -Detail (Get-CssText 'AD にありません。名前を変えたか、移したか、消した可能性があります。名前を変えたときは、同期ジョブは気づかず、隔離にもならずに正常のままです。スコープの設定を今の DN に直してください' 'Not found in AD. They may have been renamed, moved, or deleted. When an OU or group is renamed, the sync job doesn''t recognize the change, doesn''t go into quarantine, and stays healthy. Update the scope settings to the current DNs')))
         }
         if ($empty.Count) {
             $detail = if ($Probe) { Get-CssText 'AD にはありますが、この OU の下のユーザーや、このグループのメンバーのユーザーがいません' 'They exist in AD, but there are no users under the OU or no users who are members of the group' }
@@ -332,6 +332,27 @@ function Write-CssMigrationSummary {
     param([Parameter(Mandatory)]$Migration, $Attributes)
     $m = $Migration
     $r = $m.EntraOnlyByReason
+    if ($m.PSObject.Properties['ObjectType'] -and $m.ObjectType -eq 'Group') {
+        Write-Host (Get-CssText "Entra で同期しているグループ $($m.EntraSynced) 個のうち、このスキーマで同期の対象になるのは $($m.Matched) 個です（SID で突き合わせています）" "Of the $($m.EntraSynced) groups synced to Entra, $($m.Matched) are synced by this schema (matched by SID)")
+        if ($m.InScopeByJoin) { Write-Host (Get-CssText "  このスキーマのスコープに入る AD のグループ: Entra のグループと SID で一致 $($m.InScopeByJoin.Sid) 個、Entra にない（新しく作られる） $($m.InScopeByJoin.None) 個" "  AD groups in this schema's scope: $($m.InScopeByJoin.Sid) match an Entra group by SID, $($m.InScopeByJoin.None) are not in Entra (they would be created)") }
+        if ($m.EntraOnlyCount) {
+            Write-Host (Get-CssText "  同期の対象にならないグループ: $($m.EntraOnlyCount) 個（スコープ外 $($r.OutOfScope)、読んだ AD にない $($r.NotInAd)、判定できない $($r.Unknown)）" "  Groups not synced: $($m.EntraOnlyCount) (out of scope $($r.OutOfScope), not in the AD that was read $($r.NotInAd), can't determine $($r.Unknown))") -ForegroundColor Yellow
+            foreach ($g in @($m.EntraOnly | Select-Object -First 10)) { Write-Host "    $($g.UserPrincipalName)  $($g.ReasonText)" }
+            if ($m.EntraOnlyCount -gt 10) { Write-Host (Get-CssText "    ほか $($m.EntraOnlyCount - 10) 個（レポートと JSON にあります）" "    and $($m.EntraOnlyCount - 10) more (in the report and the JSON)") }
+        }
+        $drift = @($Attributes | Where-Object { $_.EntraChange -gt 0 })
+        if ($drift.Count) {
+            $text = ($drift | ForEach-Object { "$($_.Target) $($_.EntraChange)" }) -join (Get-CssText '、' ', ')
+            Write-Host (Get-CssText "  Entra の今の値と、このスキーマの結果が違うグループ: $($m.EntraDiffUsers) 個。属性（個数）: $text" "  Groups whose current Entra values differ from this schema's results: $($m.EntraDiffUsers). Attributes (groups): $text") -ForegroundColor Yellow
+        }
+        elseif ($m.InScopeByJoin -and -not $m.InScopeByJoin.Sid) { Write-Host (Get-CssText '  スコープに入る AD のグループのうち、Entra のグループと一致するものがないので、Entra の今の値とは比べていません' '  No AD group in scope matches an Entra group, so nothing was compared with the current values in Entra') }
+        else { Write-Host (Get-CssText '  比べられる属性は、すべて Entra の今の値と同じです' '  All comparable attributes match the current values in Entra') }
+        if (@($m.UnmappedAttributes).Count) {
+            $text = (@($m.UnmappedAttributes) | ForEach-Object { "$($_.Target) $($_.Users)" }) -join (Get-CssText '、' ', ')
+            Write-Host (Get-CssText "  このスキーマのマッピングにないが、Entra に値がある属性（個数）: $text" "  Attributes that no mapping in this schema writes but that have values in Entra (groups): $text") -ForegroundColor Yellow
+        }
+        return
+    }
     Write-Host (Get-CssText "Entra で同期しているユーザー $($m.EntraSynced) 人のうち、このスキーマで同期の対象になるのは $($m.Matched) 人です" "Of the $($m.EntraSynced) users synced to Entra, $($m.Matched) are synced by this schema")
     if ($m.InScopeByJoin) {
         $j = $m.InScopeByJoin
@@ -347,6 +368,7 @@ function Write-CssMigrationSummary {
         $text = ($drift | ForEach-Object { "$($_.Target) $($_.EntraChange)" }) -join (Get-CssText '、' ', ')
         Write-Host (Get-CssText "  Entra の今の値と、このスキーマの結果が違うユーザー: $($m.EntraDiffUsers) 人。属性（人数）: $text" "  Users whose current Entra values differ from this schema's results: $($m.EntraDiffUsers). Attributes (users): $text") -ForegroundColor Yellow
     }
+    elseif ($m.InScopeByJoin -and -not $m.InScopeByJoin.SourceAnchor) { Write-Host (Get-CssText '  スコープに入る AD のユーザーのうち、ソースアンカーで Entra のユーザーと一致する人がいないので、Entra の今の値とは比べていません' '  No AD user in scope matches an Entra user by source anchor, so nothing was compared with the current values in Entra') }
     else { Write-Host (Get-CssText '  比べられる属性は、すべて Entra の今の値と同じです' '  All comparable attributes match the current values in Entra') }
     if (@($m.UnmappedAttributes).Count) {
         $text = (@($m.UnmappedAttributes) | ForEach-Object { "$($_.Target) $($_.Users)" }) -join (Get-CssText '、' ', ')

@@ -152,7 +152,7 @@ function Resolve-CssPublishPlan {
         PutJson    = $putJson
         SchemaPath = $SchemaPath
         Source     = $source
-        Changes    = @(Compare-CssSchemaModel -Before (ConvertTo-CssSchemaModel -Json $baseJson) -After $model)
+        Changes    = @(Compare-CssSchemaJson -BeforeJson $baseJson -AfterJson $(if ($putJson) { $putJson } else { $live }))
         Warnings   = @($model.Warnings)
         Notes      = @($notes)
     }
@@ -243,7 +243,7 @@ function Test-CssProposedSchemaImport {
     $proposedJson = if ($State.ProposedSchemaPath -and (Test-Path -LiteralPath $State.ProposedSchemaPath)) { [System.IO.File]::ReadAllText($State.ProposedSchemaPath) } else { $null }
     [pscustomobject]@{
         Json           = $body
-        Changes        = @(Compare-CssSchemaModel -Before (ConvertTo-CssSchemaModel -Json $baseJson) -After $model)
+        Changes        = @(Compare-CssSchemaJson -BeforeJson $baseJson -AfterJson $body)
         Warnings       = @($model.Warnings)
         Same           = Test-CssSchemaSame $baseJson $body
         SameAsProposed = [bool]($proposedJson -and (Test-CssSchemaSame $proposedJson $body))
@@ -290,7 +290,7 @@ function Get-CssLiveSchemaStatus {
         Edited         = $true
         Incorporated   = [bool]$incorporated
         ProposedEdited = -not (Test-CssSchemaSame $baseJson $proposedJson)
-        Changes        = @(Compare-CssSchemaModel -Before (ConvertTo-CssSchemaModel -Json $baseJson) -After $liveModel)
+        Changes        = @(Compare-CssSchemaJson -BeforeJson $baseJson -AfterJson $LiveJson)
         Warnings       = @($liveModel.Warnings)
     }
 }

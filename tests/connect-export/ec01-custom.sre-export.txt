@@ -1,0 +1,267 @@
+New-ADSyncRule  `
+-Name 'In from AD - User DoNotSyncFilter' `
+-Identifier '94c8ca30-7d72-46de-ad9b-44b86d263875' `
+-Description 'Do not sync users with extensionAttribute15 = ''NoSync''
+or disabled service accounts' `
+-Direction 'Inbound' `
+-Precedence 50 `
+-PrecedenceAfter '00000000-0000-0000-0000-000000000000' `
+-PrecedenceBefore '00000000-0000-0000-0000-000000000000' `
+-SourceObjectType 'user' `
+-TargetObjectType 'person' `
+-Connector '6e126ee2-340b-4eed-b131-6e3d06693181' `
+-LinkType 'Join' `
+-SoftDeleteExpiryInterval 0 `
+-ImmutableTag '' `
+-OutVariable syncRule
+
+
+Add-ADSyncAttributeFlowMapping  `
+-SynchronizationRule $syncRule[0] `
+-Source @('True') `
+-Destination 'cloudFiltered' `
+-FlowType 'Constant' `
+-ValueMergeType 'Update' `
+-OutVariable syncRule
+
+
+New-Object  `
+-TypeName 'Microsoft.IdentityManagement.PowerShell.ObjectModel.ScopeCondition' `
+-ArgumentList 'extensionAttribute15','NoSync','EQUAL' `
+-OutVariable condition0
+
+
+Add-ADSyncScopeConditionGroup  `
+-SynchronizationRule $syncRule[0] `
+-ScopeConditions @($condition0[0]) `
+-OutVariable syncRule
+
+
+New-Object  `
+-TypeName 'Microsoft.IdentityManagement.PowerShell.ObjectModel.ScopeCondition' `
+-ArgumentList 'sAMAccountName','svc-','STARTSWITH' `
+-OutVariable condition0
+
+
+New-Object  `
+-TypeName 'Microsoft.IdentityManagement.PowerShell.ObjectModel.ScopeCondition' `
+-ArgumentList 'userAccountControl','2','ISBITSET' `
+-OutVariable condition1
+
+
+Add-ADSyncScopeConditionGroup  `
+-SynchronizationRule $syncRule[0] `
+-ScopeConditions @($condition0[0],$condition1[0]) `
+-OutVariable syncRule
+
+
+Add-ADSyncRule  `
+-SynchronizationRule $syncRule[0]
+
+
+Get-ADSyncRule  `
+-Identifier '94c8ca30-7d72-46de-ad9b-44b86d263875'
+
+
+New-ADSyncRule  `
+-Name 'In from AD - User Custom Attributes' `
+-Identifier '683f3534-ddaa-43ff-9d6d-5b3c662cd994' `
+-Description 'Custom attribute flows' `
+-Direction 'Inbound' `
+-Precedence 51 `
+-PrecedenceAfter '00000000-0000-0000-0000-000000000000' `
+-PrecedenceBefore '00000000-0000-0000-0000-000000000000' `
+-SourceObjectType 'user' `
+-TargetObjectType 'person' `
+-Connector '6e126ee2-340b-4eed-b131-6e3d06693181' `
+-LinkType 'Join' `
+-SoftDeleteExpiryInterval 0 `
+-ImmutableTag '' `
+-OutVariable syncRule
+
+
+Add-ADSyncAttributeFlowMapping  `
+-SynchronizationRule $syncRule[0] `
+-Destination 'department' `
+-FlowType 'Expression' `
+-ValueMergeType 'Update' `
+-Expression 'Trim([department])' `
+-OutVariable syncRule
+
+
+Add-ADSyncAttributeFlowMapping  `
+-SynchronizationRule $syncRule[0] `
+-Destination 'physicalDeliveryOfficeName' `
+-FlowType 'Expression' `
+-ValueMergeType 'Update' `
+-Expression 'IIF(IsPresent([physicalDeliveryOfficeName]),Trim([physicalDeliveryOfficeName]),"HQ")' `
+-OutVariable syncRule
+
+
+Add-ADSyncAttributeFlowMapping  `
+-SynchronizationRule $syncRule[0] `
+-Destination 'extensionAttribute1' `
+-FlowType 'Expression' `
+-ValueMergeType 'Update' `
+-Expression 'IIF(IsNullOrEmpty([extensionAttribute1]),NULL,UCase([extensionAttribute1]))' `
+-OutVariable syncRule
+
+
+Add-ADSyncAttributeFlowMapping  `
+-SynchronizationRule $syncRule[0] `
+-Source @('title') `
+-Destination 'title' `
+-FlowType 'Direct' `
+-ValueMergeType 'Update' `
+-OutVariable syncRule
+
+
+Add-ADSyncAttributeFlowMapping  `
+-SynchronizationRule $syncRule[0] `
+-Destination 'extensionAttribute15' `
+-FlowType 'Expression' `
+-ValueMergeType 'Update' `
+-Expression 'IIF(CBool(BitAnd([userAccountControl],2)),"Disabled","Enabled")' `
+-OutVariable syncRule
+
+
+New-Object  `
+-TypeName 'Microsoft.IdentityManagement.PowerShell.ObjectModel.ScopeCondition' `
+-ArgumentList 'adminDescription','User_','NOTSTARTSWITH' `
+-OutVariable condition0
+
+
+Add-ADSyncScopeConditionGroup  `
+-SynchronizationRule $syncRule[0] `
+-ScopeConditions @($condition0[0]) `
+-OutVariable syncRule
+
+
+Add-ADSyncRule  `
+-SynchronizationRule $syncRule[0]
+
+
+Get-ADSyncRule  `
+-Identifier '683f3534-ddaa-43ff-9d6d-5b3c662cd994'
+
+
+New-ADSyncRule  `
+-Name 'In from AD - User Company by OU' `
+-Identifier 'c3822da0-5957-458c-8910-7aa98b2f2ab5' `
+-Description 'Set company by OU' `
+-Direction 'Inbound' `
+-Precedence 52 `
+-PrecedenceAfter '00000000-0000-0000-0000-000000000000' `
+-PrecedenceBefore '00000000-0000-0000-0000-000000000000' `
+-SourceObjectType 'user' `
+-TargetObjectType 'person' `
+-Connector '6e126ee2-340b-4eed-b131-6e3d06693181' `
+-LinkType 'Join' `
+-SoftDeleteExpiryInterval 0 `
+-ImmutableTag '' `
+-OutVariable syncRule
+
+
+Add-ADSyncAttributeFlowMapping  `
+-SynchronizationRule $syncRule[0] `
+-Source @('Murasame Lab') `
+-Destination 'company' `
+-FlowType 'Constant' `
+-ValueMergeType 'Update' `
+-OutVariable syncRule
+
+
+New-Object  `
+-TypeName 'Microsoft.IdentityManagement.PowerShell.ObjectModel.ScopeCondition' `
+-ArgumentList 'distinguishedName','OU=Lab Users','CONTAINS' `
+-OutVariable condition0
+
+
+New-Object  `
+-TypeName 'Microsoft.IdentityManagement.PowerShell.ObjectModel.ScopeCondition' `
+-ArgumentList 'userAccountControl','2','ISBITNOTSET' `
+-OutVariable condition1
+
+
+Add-ADSyncScopeConditionGroup  `
+-SynchronizationRule $syncRule[0] `
+-ScopeConditions @($condition0[0],$condition1[0]) `
+-OutVariable syncRule
+
+
+Add-ADSyncRule  `
+-SynchronizationRule $syncRule[0]
+
+
+Get-ADSyncRule  `
+-Identifier 'c3822da0-5957-458c-8910-7aa98b2f2ab5'
+
+
+New-ADSyncRule  `
+-Name 'In from AD - Group Custom Description' `
+-Identifier '83bc4aa9-1f11-43d0-bd28-f2d21c1e16be' `
+-Description 'Group description' `
+-Direction 'Inbound' `
+-Precedence 53 `
+-PrecedenceAfter '00000000-0000-0000-0000-000000000000' `
+-PrecedenceBefore '00000000-0000-0000-0000-000000000000' `
+-SourceObjectType 'group' `
+-TargetObjectType 'group' `
+-Connector '6e126ee2-340b-4eed-b131-6e3d06693181' `
+-LinkType 'Join' `
+-SoftDeleteExpiryInterval 0 `
+-ImmutableTag '' `
+-OutVariable syncRule
+
+
+Add-ADSyncAttributeFlowMapping  `
+-SynchronizationRule $syncRule[0] `
+-Destination 'description' `
+-FlowType 'Expression' `
+-ValueMergeType 'Update' `
+-Expression 'IIF(IsPresent([description]),Left(Trim([description]),100),NULL)' `
+-OutVariable syncRule
+
+
+Add-ADSyncRule  `
+-SynchronizationRule $syncRule[0]
+
+
+Get-ADSyncRule  `
+-Identifier '83bc4aa9-1f11-43d0-bd28-f2d21c1e16be'
+
+
+New-ADSyncRule  `
+-Name 'Out to AAD - User Custom Department' `
+-Identifier '7126f7ad-5a76-477b-8301-3e0ccbc6784b' `
+-Description 'Default department' `
+-Direction 'Outbound' `
+-Precedence 54 `
+-PrecedenceAfter '00000000-0000-0000-0000-000000000000' `
+-PrecedenceBefore '00000000-0000-0000-0000-000000000000' `
+-SourceObjectType 'person' `
+-TargetObjectType 'user' `
+-Connector 'b891884f-051e-4a83-95af-2544101c9083' `
+-LinkType 'Join' `
+-SoftDeleteExpiryInterval 0 `
+-ImmutableTag '' `
+-OutVariable syncRule
+
+
+Add-ADSyncAttributeFlowMapping  `
+-SynchronizationRule $syncRule[0] `
+-Destination 'department' `
+-FlowType 'Expression' `
+-ValueMergeType 'Update' `
+-Expression 'IIF(IsNullOrEmpty([department]),"Unassigned",[department])' `
+-OutVariable syncRule
+
+
+Add-ADSyncRule  `
+-SynchronizationRule $syncRule[0]
+
+
+Get-ADSyncRule  `
+-Identifier '7126f7ad-5a76-477b-8301-3e0ccbc6784b'
+
+

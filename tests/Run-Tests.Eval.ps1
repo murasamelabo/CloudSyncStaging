@@ -83,7 +83,7 @@ Test-It 'ユーザー 1 件の評価: 英語では紐付けの注記（ソフト
     Assert-Equal 'u3 (CN=u3,OU=Other,DC=contoso,DC=example): Create' $out[0]
     Assert-Equal '  Scope: before False (Outside the OU scope), after True' $out[1]
     Assert-True ($out[2] -like '  Evaluation: * API calls (* s*), * from saved results, * without the API. Total * s') $out[2]
-    Assert-Equal "  Matching: UpnCandidate. $($u.JoinNote)" $out[3]
+    Assert-Equal "  Matching: A user with the same UPN exists. $($u.JoinNote)" $out[3]
 }
 
 Test-It '評価とスコープ: 英語では Error 関数、IIF、変数のエラーと注記、スコープの理由が英語になる' {

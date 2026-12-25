@@ -5,6 +5,10 @@ $script:CssLoginEndpoint = 'https://login.microsoftonline.com'
 $script:CssCloudSyncAppTemplateId = '1a4721b3-e57f-4451-ae87-ef078703ec94'   # Cloud Sync 構成のアプリケーション テンプレート
 $script:CssJobTemplateId = 'AD2AADProvisioning'
 $script:CssDefaultScopes = @('Synchronization.ReadWrite.All', 'Application.Read.All', 'User.Read.All')
+# グループを評価するときに足すスコープ（Connect-CssGraph -IncludeGroups）。グループとメンバーを読む（読み取りだけ）
+$script:CssGroupScope = 'GroupMember.Read.All'
+# グループを読めるスコープ（どれかがあればよい）
+$script:CssGroupReadScopes = @('GroupMember.Read.All', 'Group.Read.All', 'Group.ReadWrite.All', 'Directory.Read.All', 'Directory.ReadWrite.All')
 $script:CssMaxRetry = 5
 
 # 接続の状態。トークンは SecureString で持ち、表示もファイル出力もしない
@@ -20,6 +24,8 @@ $script:CssAllowedRequests = @(
     @{ Method = 'GET'; Write = $false; Pattern = "$job/schema$" }
     @{ Method = 'POST'; Write = $false; Pattern = "^/v1\.0/servicePrincipals/$guid/synchronization/templates/[A-Za-z0-9._-]+/schema/parseExpression$" }
     @{ Method = 'GET'; Write = $false; Pattern = '^/v1\.0/users\?[^/]*$' }
+    @{ Method = 'GET'; Write = $false; Pattern = '^/v1\.0/groups\?[^/]*$' }
+    @{ Method = 'GET'; Write = $false; Pattern = "^/v1\.0/groups/$guid/members\?[^/]*$" }
     # 書き込み（同期の制御だけ）
     @{ Method = 'POST'; Write = $true; Pattern = "$job/pause$" }
     @{ Method = 'POST'; Write = $true; Pattern = "$job/start$" }
@@ -102,7 +108,9 @@ function Invoke-CssGraphRequest {
     param(
         [Parameter(Mandatory)][ValidateSet('GET', 'POST', 'PUT')][string]$Method,
         [Parameter(Mandatory)][string]$Path,
-        [string]$Body
+        [string]$Body,
+        # 高度なクエリ（ConsistencyLevel: eventual）。グループのメンバーの $select に要る
+        [switch]$Eventual
     )
     $rule = Test-CssGraphAllowed -Method $Method -Path $Path -Body $Body
     if ($rule.Write) { Write-Verbose (Get-CssText "Graph に書き込みます: $Method $(($Path -split '\?')[0])" "Writing to Graph: $Method $(($Path -split '\?')[0])") }
@@ -114,6 +122,7 @@ function Invoke-CssGraphRequest {
             Headers            = @{ Authorization = "Bearer $(Get-CssAccessToken)" }
             SkipHttpErrorCheck = $true
         }
+        if ($Eventual) { $p.Headers['ConsistencyLevel'] = 'eventual' }
         if ($PSBoundParameters.ContainsKey('Body')) {
             $p.Body = [System.Text.Encoding]::UTF8.GetBytes($Body)
             $p.ContentType = 'application/json; charset=utf-8'
@@ -155,21 +164,32 @@ function Get-CssGraphErrorText {
 function Assert-CssGraphOk {
     param($Response, [string]$What)
     if ($Response.Ok) { return }
-    $hint = if ($Response.Status -eq 401) { Get-CssText '（権限が足りない可能性があります。Synchronization.ReadWrite.All、Application.Read.All、User.Read.All が要ります）' ' (permissions may be missing: Synchronization.ReadWrite.All, Application.Read.All, and User.Read.All are required)' } else { '' }
+    $hint = if ($Response.Status -eq 401) { Get-CssText '（権限が足りない可能性があります。Synchronization.ReadWrite.All、Application.Read.All、User.Read.All が要ります）' ' (permissions may be missing: Synchronization.ReadWrite.All, Application.Read.All, and User.Read.All are required)' }
+    elseif ($Response.Status -eq 403) { Get-CssText '（権限が足りない可能性があります。グループを読むには、Connect-CssGraph -IncludeGroups でサインインし直してください。アプリ登録に GroupMember.Read.All と管理者の同意が要ります）' ' (permissions may be missing. To read groups, sign in again with Connect-CssGraph -IncludeGroups. The app registration needs GroupMember.Read.All with admin consent)' }
+    else { '' }
     throw (Get-CssText "$What に失敗しました: $(Get-CssGraphErrorText $Response)$hint" "$What failed: $(Get-CssGraphErrorText $Response)$hint")
 }
 
 function Invoke-CssGraphPagedGet {
     <# @odata.nextLink をたどって value を全部返す。次のページも許可リストで確かめる #>
-    param([Parameter(Mandatory)][string]$Path, [string]$What = (Get-CssText '一覧の取得' 'Getting the list'))
+    param([Parameter(Mandatory)][string]$Path, [string]$What = (Get-CssText '一覧の取得' 'Getting the list'), [switch]$Eventual)
     $next = $Path
     while ($next) {
-        $res = Invoke-CssGraphRequest -Method GET -Path $next
+        $res = Invoke-CssGraphRequest -Method GET -Path $next -Eventual:$Eventual
         Assert-CssGraphOk $res $What
         @($res.Body.value)
         $link = if ($res.Body.PSObject.Properties['@odata.nextLink']) { $res.Body.'@odata.nextLink' } else { $null }
         $next = if ($link) { $link -replace '^https://graph\.microsoft\.com', '' } else { $null }
     }
+}
+
+function Assert-CssGroupScope {
+    <# グループを読めるスコープがトークンにあるか。なければ、サインインのし直し方を添えて例外にする #>
+    $c = $script:CssConnection
+    if (-not $c) { throw (Get-CssText '先に Connect-CssGraph でサインインしてください' 'Sign in first with Connect-CssGraph') }
+    $granted = @($c.GrantedScopes)
+    foreach ($s in $script:CssGroupReadScopes) { if ($granted -contains $s) { return } }
+    throw (Get-CssText "グループを読む権限がトークンにありません（今のスコープ: $($granted -join ', ')）。Connect-CssGraph -IncludeGroups でサインインし直してください。アプリ登録に GroupMember.Read.All（委任）と管理者の同意が要ります（tools/Register-CssApp.ps1 -IncludeGroups で足せます）" "The token has no permission to read groups (current scopes: $($granted -join ', ')). Sign in again with Connect-CssGraph -IncludeGroups. The app registration needs GroupMember.Read.All (delegated) with admin consent (tools/Register-CssApp.ps1 -IncludeGroups adds it)")
 }
 
 function Get-CssJobPath {

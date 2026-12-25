@@ -16,7 +16,9 @@
     - パブリック クライアント フローを許可する（-UseDeviceCode でデバイスコードのサインインも使えるように）
       Allow public client flows (so that device code sign-in with -UseDeviceCode also works)
     - Microsoft Graph の委任のアクセス許可: Synchronization.ReadWrite.All、Application.Read.All、User.Read.All
+      （-IncludeGroups を付けると GroupMember.Read.All も。グループを評価するときに要る）
       Microsoft Graph delegated permissions: Synchronization.ReadWrite.All, Application.Read.All, User.Read.All
+      (with -IncludeGroups, also GroupMember.Read.All, which is needed to evaluate groups)
     - エンタープライズ アプリケーション（サービス プリンシパル）を作る
       Creates the enterprise application (service principal)
     - テナント全体に管理者の同意を与える。与える前に、何に同意するかを出して確認を求める
@@ -62,6 +64,9 @@
 .PARAMETER UseDeviceCode
     このスクリプトのサインインを、ブラウザーではなくデバイスコードで行う（ブラウザーを開けない環境、別の端末でサインインするときなど）
     Signs in with a device code instead of the browser (for example, when a browser cannot be opened or you sign in on another device)
+.PARAMETER IncludeGroups
+    委任のアクセス許可に GroupMember.Read.All（グループとメンバーを読む）を足し、同意する。グループを評価する（Connect-CssGraph -IncludeGroups）ときに要る
+    Adds the delegated permission GroupMember.Read.All (read groups and their members) and consents to it. Needed to evaluate groups (Connect-CssGraph -IncludeGroups)
 .PARAMETER ConsentWaitMinutes
     -ConsentInBrowser のときに同意を待つ時間（分）。既定 10
     Minutes to wait for consent with -ConsentInBrowser. The default is 10
@@ -88,6 +93,7 @@ param(
     [switch]$ConsentInBrowser,
     [switch]$SkipConsent,
     [switch]$UseDeviceCode,
+    [switch]$IncludeGroups,
     [switch]$Force,
     [int]$ConsentWaitMinutes = 10
 )
@@ -107,6 +113,7 @@ $needed = [ordered]@{
     'Application.Read.All'          = Get-CssText 'Cloud Sync の構成（サービス プリンシパル）を探す' 'Find the Cloud Sync configuration (service principal)'
     'User.Read.All'                 = Get-CssText 'Entra のユーザーの今の値を読み、予測と比べる' 'Read the current values of Entra users and compare them with the prediction'
 }
+if ($IncludeGroups) { $needed['GroupMember.Read.All'] = Get-CssText 'Entra のグループとメンバーの今の値を読み、予測と比べる（Connect-CssGraph -IncludeGroups）' 'Read the current values and members of Entra groups and compare them with the prediction (Connect-CssGraph -IncludeGroups)' }
 $script:RegToken = $null
 
 function Invoke-CssRegGraph {

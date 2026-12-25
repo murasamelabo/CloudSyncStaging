@@ -58,13 +58,16 @@ function Get-CssApiSummaryText {
     $s = $script:CssParseStats
     $sec = [math]::Round($s.ApiMs / 1000, 1)
     $par = if ($ThrottleLimit -gt 1 -and $s.Api -gt 1) { Get-CssText "、並列 $ThrottleLimit 本。時間は呼び出しごとの合計" "; $ThrottleLimit in parallel, time is the sum of all calls" } else { '' }
-    Get-CssText "API で $($s.Api) 回（$sec 秒$par）、保存した結果を使って $($s.Cache) 回、API を使わずに $($s.Local) 回" "$($s.Api) API calls ($sec s$par), $($s.Cache) from saved results, $($s.Local) without the API"
+    $text = Get-CssText "API で $($s.Api) 回（$sec 秒$par）、保存した結果を使って $($s.Cache) 回、API を使わずに $($s.Local) 回" "$($s.Api) API calls ($sec s$par), $($s.Cache) from saved results, $($s.Local) without the API"
+    if ($s.Sim) { $text += Get-CssText "、シミュレーションで $($s.Sim) 回" ", $($s.Sim) simulated" }
+    $text
 }
 
 function Invoke-CssUserDiff {
     <#
     .SYNOPSIS
-        AD のユーザー 1 件について、変更前と変更後のルールで評価し、Entra の現在値と比べる。
+        AD のユーザー 1 件（-Kind Group ならグループ 1 件）について、変更前と変更後のルールで評価し、Entra の現在値と比べる。
+        グループは SID で Entra と紐付ける。MemberContext（New-CssMemberContext）があれば、メンバー（Member）を、同期の対象になるメンバーの DN の一覧にして比べる
     #>
     param(
         [Parameter(Mandatory)]$AdObject,
@@ -74,18 +77,20 @@ function Invoke-CssUserDiff {
         $Domain,
         $EntraIndex,
         $ScopeBefore,
-        $ScopeAfter
+        $ScopeAfter,
+        [ValidateSet('User', 'Group')][string]$Kind = 'User',
+        $MemberContext
     )
     $sb = if ($ScopeBefore) { $ScopeBefore } else { Test-CssInScope $AdObject $Before }
     $sa = if ($ScopeAfter) { $ScopeAfter } else { Test-CssInScope $AdObject $After }
-    $anchor = Get-CssSourceAnchor $AdObject
+    $anchor = Get-CssObjectAnchor $AdObject $Kind
     $upn = @(Get-CssAdValue $AdObject 'userPrincipalName')[0]
     $entra = $null
     $join = 'None'
     $joinNote = $null
     if ($EntraIndex) {
-        if ($anchor -and $EntraIndex.ByAnchor.ContainsKey($anchor)) { $entra = $EntraIndex.ByAnchor[$anchor]; $join = 'SourceAnchor' }
-        elseif ($upn -and $EntraIndex.ByUpn.ContainsKey($upn.ToLowerInvariant())) {
+        if ($anchor -and $EntraIndex.ByAnchor.ContainsKey($anchor)) { $entra = $EntraIndex.ByAnchor[$anchor]; $join = if ($Kind -eq 'Group') { 'Sid' } else { 'SourceAnchor' } }
+        elseif ($Kind -eq 'User' -and $upn -and $EntraIndex.ByUpn.ContainsKey($upn.ToLowerInvariant())) {
             $cand = $EntraIndex.ByUpn[$upn.ToLowerInvariant()]
             $join = 'UpnCandidate'
             $joinNote = if ($cand.onPremisesImmutableId) { Get-CssText "UPN が同じユーザー（$($cand.id)）がいるが、ソースアンカーが違う" "A user with the same UPN ($($cand.id)) exists, but its source anchor is different" }
@@ -111,8 +116,19 @@ function Invoke-CssUserDiff {
             $am = if ($After.Effective.Contains($t)) { $After.Effective[$t] } else { $null }
             $br = if ($bm) { Invoke-CssMappingEvaluation -Mapping $bm -AdObject $AdObject -Domain $Domain } else { $null }
             $ar = if ($am) { Invoke-CssMappingEvaluation -Mapping $am -AdObject $AdObject -Domain $Domain } else { $null }
-            $ev = if ($entra) { Get-CssEntraValue $entra $t } else { $null }
+            $ev = if ($entra) { Get-CssEntraValue $entra $t -Kind $Kind } else { $null }
             $notes = [System.Collections.Generic.List[string]]::new()
+            if ($Kind -eq 'Group' -and $t -eq 'Member' -and $MemberContext) {
+                # メンバーは参照の属性。同期の対象になるメンバーだけが Entra のメンバーになるので、スコープに入るメンバーの DN にして比べる
+                $rb = $null; $ra = $null; $em = $null
+                if ($br -and $br.Ok) { $rb = Resolve-CssGroupMember $br.Values $MemberContext Before; $br = [pscustomobject]@{ Ok = $true; Values = $rb.Values; Error = $null; By = $br.By; Note = $br.Note; NoFlow = $false } }
+                if ($ar -and $ar.Ok) { $ra = Resolve-CssGroupMember $ar.Values $MemberContext After; $ar = [pscustomobject]@{ Ok = $true; Values = $ra.Values; Error = $null; By = $ar.By; Note = $ar.Note; NoFlow = $false } }
+                if ($entra) {
+                    $em = ConvertTo-CssEntraMemberValue (Get-CssEntraGroupMember $entra.id) $MemberContext
+                    $ev = [pscustomobject]@{ Mapped = $true; Values = $em.Values }
+                }
+                foreach ($x in (Get-CssMemberNote $(if ($ra) { $ra } else { $rb }) $em)) { $notes.Add($x) }
+            }
 
             $status = if (($br -and -not $br.Ok) -or ($ar -and -not $ar.Ok)) { 'Error' }
             elseif ($category -eq 'Create') { if ($ar) { 'New' } else { 'NoMapping' } }
@@ -122,6 +138,7 @@ function Invoke-CssUserDiff {
             elseif ($br.NoFlow -ne $ar.NoFlow -or -not (Test-CssValueEqual $br.Values $ar.Values)) { 'Changed' }
             else { 'Same' }
             if ($status -eq 'Removed') { $notes.Add((Get-CssText 'マッピングがなくなる。Entra の既存の値が消えるかは未確認' 'The mapping is removed. Whether the existing value in Entra is cleared has not been verified')) }
+            if ($Kind -eq 'Group' -and $t -like 'ExtensionAttribute*' -and $entra -and $ev.Mapped) { $notes.Add((Get-CssText 'グループの拡張属性（onPremisesExtensionAttributes）を Cloud Sync が Entra に書くかは未確認' 'Whether Cloud Sync writes group extension attributes (onPremisesExtensionAttributes) to Entra has not been verified')) }
             if ($ar -and $ar.NoFlow) { $notes.Add((Get-CssText '変更後の値が空なので、この属性は Entra に送られず、Entra の今の値がそのまま残る（式の IgnoreFlowIfNullOrEmpty）' 'The value after the change is empty, so this attribute is not sent to Entra and the current value in Entra stays (IgnoreFlowIfNullOrEmpty in the expression)')) }
             if ($bm -and $bm.Merged) { $notes.Add((Get-CssText '変更前の式は、AD の user と inetOrgPerson のマッピングで違う。サービスと同じく、スキーマで先に並ぶマッピングの式に値があればその値を、なければもう一方の値を使って評価した（Coalesce）' 'The expression before the change differs between the AD user and inetOrgPerson mappings. As the service does, the tool used the value of the mapping listed first in the schema, or the other value if that one is empty (Coalesce)')) }
             if ($am -and $am.Merged) { $notes.Add((Get-CssText '変更後の式は、AD の user と inetOrgPerson のマッピングで違う。サービスと同じく、スキーマで先に並ぶマッピングの式に値があればその値を、なければもう一方の値を使って評価した（Coalesce）' 'The expression after the change differs between the AD user and inetOrgPerson mappings. As the service does, the tool used the value of the mapping listed first in the schema, or the other value if that one is empty (Coalesce)')) }
@@ -145,6 +162,12 @@ function Invoke-CssUserDiff {
                     # 値が空のとき、Entra は mailNickname に UPN の @ の前を入れる（2026-12-18 Zava で確認）
                     $willChange = $false
                     $notes.Add((Get-CssText '値が空のため、Entra では UPN の @ の前が入る' 'The value is empty, so Entra uses the part of the UPN before the @'))
+                }
+                if ($willChange -and $Kind -eq 'Group' -and $t -eq 'Alias' -and @($ar.Values).Count -eq 0 -and $entraValues.Count -eq 1 -and $entra.displayName -and
+                    $entraValues[0] -ceq ($entra.displayName -replace '\s', '_')) {
+                    # 値が空のとき、Entra はグループの mailNickname に、表示名の空白を _ にした値を入れる（2026-12-20 Zava で、CSS Test Sales が CSS_Test_Sales になった）
+                    $willChange = $false
+                    $notes.Add((Get-CssText '値が空のため、Entra では表示名の空白を _ にした値が入る' 'The value is empty, so Entra uses the display name with spaces replaced by _'))
                 }
                 if ($willChange -and $am.FlowType -eq 'ObjectAddOnly') { $willChange = $false; $notes.Add((Get-CssText '作成のときだけ流れるマッピング（ObjectAddOnly）なので、既存のユーザーは変わらない' 'This mapping flows only when a user is created (ObjectAddOnly), so existing users do not change')) }
                 if ($willChange -and $t -eq 'UserPrincipalName' -and @($ev.Values)[0] -like '*.onmicrosoft.com' -and
@@ -186,7 +209,7 @@ function Invoke-CssUserDiff {
         DistinguishedName = $AdObject.DistinguishedName
         SamAccountName    = @(Get-CssAdValue $AdObject 'sAMAccountName')[0]
         UserPrincipalName = $upn
-        DisplayName       = @(Get-CssAdValue $AdObject 'displayName')[0]
+        DisplayName       = $(if ($Kind -eq 'Group') { $dn0 = @(Get-CssAdValue $AdObject 'displayName')[0]; if ($dn0) { $dn0 } else { @(Get-CssAdValue $AdObject 'cn')[0] } } else { @(Get-CssAdValue $AdObject 'displayName')[0] })
         ObjectType        = $AdObject.ObjectType
         SourceAnchor      = $anchor
         EntraId           = if ($entra) { $entra.id } else { $null }

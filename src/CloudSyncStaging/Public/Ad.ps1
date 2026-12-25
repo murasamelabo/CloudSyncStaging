@@ -5,16 +5,24 @@ function Get-CssRequiredAdAttribute {
         Export-CssAdSnapshot -Attributes に渡す。
         Returns the AD attribute names needed to evaluate the schemas (those used by the mapping expressions and scoping filters, and those used for matching and the scope check).
         Pass them to Export-CssAdSnapshot -Attributes.
+        -ObjectType Group（または User,Group）で、グループのマッピングとスコープに要る属性も返す。
+        -ObjectType Group (or User,Group) also returns the attributes needed for the group mappings and scope.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string[]]$SchemaPath)
+    param([Parameter(Mandatory)][string[]]$SchemaPath, [ValidateSet('User', 'Group')][string[]]$ObjectType = @('User'))
     $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($a in $script:CssAdBaseAttributes) { $null = $names.Add($a) }
+    if ($ObjectType -contains 'Group') { foreach ($a in $script:CssAdGroupAttributes) { $null = $names.Add($a) } }
     foreach ($p in $SchemaPath) {
-        $m = Read-CssSchemaModel -Path $p
-        foreach ($e in $m.Effective.Values) { foreach ($a in $e.Attributes) { $null = $names.Add($a) } }
-        foreach ($om in $m.ObjectMappings.Values) {
-            foreach ($g in @($om.ScopeGroups)) { foreach ($c in @($g.clauses)) { if ($c.sourceOperandName) { $null = $names.Add($c.sourceOperandName) } } }
+        foreach ($kind in $ObjectType) {
+            # グループを評価するときは、メンバーのユーザーのスコープも判定するので、ユーザーのスキーマもあれば読む
+            $m = $null
+            try { $m = Read-CssSchemaModel -Path $p -Kind $kind }
+            catch { if ($ObjectType.Count -eq 1) { throw }; continue }
+            foreach ($e in $m.Effective.Values) { foreach ($a in $e.Attributes) { $null = $names.Add($a) } }
+            foreach ($om in $m.ObjectMappings.Values) {
+                foreach ($g in @($om.ScopeGroups)) { foreach ($c in @($g.clauses)) { if ($c.sourceOperandName) { $null = $names.Add($c.sourceOperandName) } } }
+            }
         }
     }
     @($names | Sort-Object)
@@ -24,7 +32,7 @@ function Get-CssSearchBase {
     <# スキーマの OU のスコープから、AD を探す場所を決める。どれかのスキーマに OU のスコープがなければドメイン全体（$null） #>
     param([object[]]$Models)
     $bases = [System.Collections.Generic.List[string]]::new()
-    foreach ($m in $Models) {
+    foreach ($m in @($Models | Where-Object { $_ })) {
         if ($m.ContainerFilter.Count -eq 0) { return $null }
         foreach ($c in $m.ContainerFilter) { if (-not ($bases | Where-Object { $_ -ieq $c })) { $bases.Add($c) } }
     }
@@ -44,7 +52,7 @@ function Get-CssSnapshotUncoveredBase {
 }
 
 function Read-CssAdSnapshot {
-    <# Export-CssAdSnapshot で書き出したファイルを読む #>
+    <# Export-CssAdSnapshot で書き出したファイルを読む。Objects はユーザー、Groups はグループ（-IncludeGroups で書き出したとき） #>
     param([Parameter(Mandatory)][string]$Path)
     $data = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -DateKind String
     if ($data.format -ne 'CloudSyncStaging.AdSnapshot/1') { throw (Get-CssText "AD のスナップショットの形式が違います: $($data.format)" "The AD snapshot has an unexpected format: $($data.format)") }
@@ -53,12 +61,17 @@ function Read-CssAdSnapshot {
         foreach ($p in $o.attributes.PSObject.Properties) { $attrs[$p.Name] = $p.Value }
         [pscustomobject]@{ DistinguishedName = $o.distinguishedName; ObjectType = $o.objectType; Attributes = $attrs }
     }
+    $users = [System.Collections.Generic.List[object]]::new()
+    $groups = [System.Collections.Generic.List[object]]::new()
+    foreach ($o in @($objects)) { if ("$($o.ObjectType)" -eq 'group') { $groups.Add($o) } else { $users.Add($o) } }
     [pscustomobject]@{
         Domain     = [pscustomobject]@{ DistinguishedName = $data.domain.distinguishedName; Fqdn = $data.domain.fqdn; NetBiosName = $data.domain.netBiosName; Server = $data.server }
         Attributes = @($data.attributes)
         ExportedAt = $data.exportedAt
         SearchBase = @($data.searchBase | Where-Object { $_ })
-        Objects    = @($objects)
+        Objects    = $users.ToArray()
+        Groups     = $groups.ToArray()
+        HasGroups  = [bool]$data.PSObject.Properties['includeGroups'] -and [bool]$data.includeGroups
     }
 }
 
@@ -84,6 +97,31 @@ function Get-CssAdUser {
     Read-CssAdUser -Server $Server -Credential $Credential -SearchBase $SearchBase -Attributes $Attributes -Identity $Identity
 }
 
+function Get-CssAdGroup {
+    <#
+    .SYNOPSIS
+        LDAP で AD のグループを読む（読み取りだけ）。メンバー（member）は、値が多くても全部読む。-SchemaPath を渡すと、評価に要る属性と、OU のスコープの場所で読む。
+        Reads AD groups over LDAP (read only). All members (member) are read, however many there are. With -SchemaPath, it reads the attributes needed for the evaluation from the OUs in scope.
+    .PARAMETER Identity
+        1 件だけ読むとき。sAMAccountName、DN、cn のどれか
+        To read one group: its sAMAccountName, DN, or cn
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$Identity,
+        [string]$Server,
+        [System.Management.Automation.PSCredential]$Credential,
+        [string[]]$SearchBase,
+        [string[]]$Attributes,
+        [string[]]$SchemaPath
+    )
+    if ($SchemaPath) {
+        $Attributes = @($Attributes) + @(Get-CssRequiredAdAttribute -SchemaPath $SchemaPath -ObjectType Group) | Where-Object { $_ }
+        if (-not $SearchBase) { $SearchBase = Get-CssSearchBase -Models @($SchemaPath | ForEach-Object { Read-CssSchemaModel -Path $_ -Kind Group }) }
+    }
+    Read-CssAdGroup -Server $Server -Credential $Credential -SearchBase $SearchBase -Attributes $Attributes -Identity $Identity
+}
+
 function Export-CssAdSnapshot {
     <#
     .SYNOPSIS
@@ -94,6 +132,8 @@ function Export-CssAdSnapshot {
         モジュールを入れていないマシン（Windows PowerShell 5.1）では tools/Export-CssAdSnapshot.ps1 を使う。
         With -SchemaPath, it reads the attributes needed for the evaluation from the OUs in scope. Pass both the before and after schemas to read what both need.
         On a machine without the module (Windows PowerShell 5.1), use tools/Export-CssAdSnapshot.ps1.
+        -IncludeGroups で、グループも書き出す（グループの評価に使う）。-SchemaPath と一緒なら、ユーザーとグループの両方のスコープの場所から読む。
+        -IncludeGroups also exports groups (used to evaluate groups). With -SchemaPath, it reads from the scope locations of both users and groups.
     #>
     [CmdletBinding()]
     param(
@@ -102,11 +142,16 @@ function Export-CssAdSnapshot {
         [System.Management.Automation.PSCredential]$Credential,
         [string[]]$SearchBase,
         [string[]]$Attributes,
-        [string[]]$SchemaPath
+        [string[]]$SchemaPath,
+        [switch]$IncludeGroups
     )
     if ($SchemaPath) {
-        $Attributes = @($Attributes) + @(Get-CssRequiredAdAttribute -SchemaPath $SchemaPath) | Where-Object { $_ }
-        if (-not $SearchBase) { $SearchBase = Get-CssSearchBase -Models @($SchemaPath | ForEach-Object { Read-CssSchemaModel -Path $_ }) }
+        $kinds = if ($IncludeGroups) { @('User', 'Group') } else { @('User') }
+        $Attributes = @($Attributes) + @(Get-CssRequiredAdAttribute -SchemaPath $SchemaPath -ObjectType $kinds) | Where-Object { $_ }
+        if (-not $SearchBase) {
+            $models = foreach ($p in $SchemaPath) { foreach ($k in $kinds) { try { Read-CssSchemaModel -Path $p -Kind $k } catch { if ($k -eq 'User') { throw } } } }
+            $SearchBase = Get-CssSearchBase -Models @($models)
+        }
     }
-    Write-CssAdSnapshot -Path $Path -Server $Server -Credential $Credential -SearchBase $SearchBase -Attributes $Attributes
+    Write-CssAdSnapshot -Path $Path -Server $Server -Credential $Credential -SearchBase $SearchBase -Attributes $Attributes -IncludeGroups:$IncludeGroups
 }

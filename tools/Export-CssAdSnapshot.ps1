@@ -16,6 +16,11 @@
     I18n.ps1 は表示の言語（日本語か英語。環境変数 CSS_LANGUAGE か OS の表示言語で決まる）のためのもので、なければ日本語で表示する（OS の表示言語が英語なら英語）。
     When you copy it to a domain controller or another machine, put this script, AdReader.ps1, and I18n.ps1 (in src/CloudSyncStaging/Private) in the same folder.
     I18n.ps1 selects the display language (Japanese or English, from the CSS_LANGUAGE environment variable or the OS display language). Without it, messages are in Japanese (or English if the OS display language is English).
+.PARAMETER IncludeGroups
+    ユーザーに加えて、グループ（objectCategory=group）も書き出す。グループの評価（Invoke-CssDiff -ObjectType Group）に使う。
+    メンバー（member）は、値が多くても全部読む
+    Exports groups (objectCategory=group) as well as users. Use it to evaluate groups (Invoke-CssDiff -ObjectType Group).
+    All members (member) are read, however many there are
 .PARAMETER Encoded
     ファイルに書く代わりに、JSON を gzip と Base64 にして標準出力に書く（リモートで実行し、出力から受け取るとき）。
     受け取った側では tools/ConvertFrom-CssEncodedSnapshot.ps1 で戻す
@@ -23,6 +28,8 @@
     On the receiving side, restore it with tools/ConvertFrom-CssEncodedSnapshot.ps1
 .EXAMPLE
     .\Export-CssAdSnapshot.ps1 -Path .\ad-snapshot.json -SchemaPath .\schema-baseline.json, .\schema-proposed.json
+.EXAMPLE
+    .\Export-CssAdSnapshot.ps1 -Path .\ad-snapshot.json -SchemaPath .\schema-baseline.json -IncludeGroups
 #>
 [CmdletBinding()]
 param(
@@ -31,6 +38,7 @@ param(
     [string[]]$SearchBase,
     [string[]]$Attributes,
     [string[]]$SchemaPath,
+    [switch]$IncludeGroups,
     [switch]$Encoded
 )
 $ErrorActionPreference = 'Stop'
@@ -84,14 +92,14 @@ if ($SchemaPath) {
 $unique = @($allAttributes | Sort-Object -Unique)
 
 if (-not $Encoded) {
-    $out = Write-CssAdSnapshot -Path $Path -Server $Server -SearchBase $SearchBase -Attributes $unique
+    $out = Write-CssAdSnapshot -Path $Path -Server $Server -SearchBase $SearchBase -Attributes $unique -IncludeGroups:$IncludeGroups
     Write-Host (Get-CssText "書き出しました: $out" "Exported: $out")
     return
 }
 
 $tmp = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), 'css-snapshot-' + [guid]::NewGuid().ToString('N') + '.json')
 try {
-    $null = Write-CssAdSnapshot -Path $tmp -Server $Server -SearchBase $SearchBase -Attributes $unique
+    $null = Write-CssAdSnapshot -Path $tmp -Server $Server -SearchBase $SearchBase -Attributes $unique -IncludeGroups:$IncludeGroups
     $bytes = [System.IO.File]::ReadAllBytes($tmp)
     $ms = New-Object System.IO.MemoryStream
     $gz = New-Object System.IO.Compression.GZipStream($ms, [System.IO.Compression.CompressionMode]::Compress)

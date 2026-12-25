@@ -82,23 +82,35 @@ function Invoke-CssWebCapture {
 }
 
 #region スキーマ、AD、Entra
+function Resolve-CssWebKind {
+    <# 画面が送るオブジェクトの種類（user か group）。ほかの値や、ないときは User #>
+    param($Value)
+    if ("$Value" -ieq 'group') { 'Group' } else { 'User' }
+}
+
 function Get-CssWebModels {
     <#
         変更前と変更後のスキーマ。ステージング中なら、退避したスキーマと schema-proposed.json（編集できる）。
-        そうでなければ、ジョブの現行スキーマを両方に使う（編集できない）
+        そうでなければ、ジョブの現行スキーマを両方に使う（編集できない）。-Kind Group ならグループのモデル
     #>
-    param([Parameter(Mandatory)][hashtable]$Shared)
+    param([Parameter(Mandatory)][hashtable]$Shared, [string]$Kind = 'User')
     $state = Get-CssStagingStateFile $Shared.WorkspacePath
     if ($state -and $state.Status -eq 'Staging' -and $state.JobId -eq $Shared.Connection.JobId -and (Test-Path -LiteralPath $state.ProposedSchemaPath)) {
         return [pscustomobject]@{
-            Before   = Get-CssWebSchemaModel -Shared $Shared -Path $state.BaselineSchemaPath -Label 'before'
-            After    = Get-CssWebSchemaModel -Shared $Shared -Path $state.ProposedSchemaPath -Label 'after'
+            Kind     = $Kind
+            Before   = Get-CssWebSchemaModel -Shared $Shared -Path $state.BaselineSchemaPath -Label 'before' -Kind $Kind
+            After    = Get-CssWebSchemaModel -Shared $Shared -Path $state.ProposedSchemaPath -Label 'after' -Kind $Kind
             Editable = $true
             State    = $state
         }
     }
     $c = Get-CssWebLiveSchema $Shared
-    [pscustomobject]@{ Before = $c.Model; After = $c.Model; Editable = $false; State = $state }
+    $model = if ($Kind -eq 'Group') {
+        if (-not $c.PSObject.Properties['GroupModel'] -or -not $c.GroupModel) { $c | Add-Member -NotePropertyName GroupModel -NotePropertyValue (ConvertTo-CssSchemaModel -Json $c.Json -Label 'live' -Kind Group) -Force }
+        $c.GroupModel
+    }
+    else { $c.Model }
+    [pscustomobject]@{ Kind = $Kind; Before = $model; After = $model; Editable = $false; State = $state }
 }
 
 function Get-CssWebLiveSchema {
@@ -120,28 +132,30 @@ function Get-CssWebLiveSchema {
 
 function Get-CssWebSchemaModel {
     <# ファイルのスキーマのモデル。ファイルの更新時刻が同じなら読み直さない #>
-    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][string]$Path, [string]$Label)
+    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][string]$Path, [string]$Label, [string]$Kind = 'User')
     $full = (Resolve-Path -LiteralPath $Path).ProviderPath
     # 言語もキーに入れる（モデルの警告の文言は作ったときの言語）
-    $key = "$full|$((Get-Item -LiteralPath $full).LastWriteTimeUtc.Ticks)|$script:CssLanguage"
+    $key = "$full|$((Get-Item -LiteralPath $full).LastWriteTimeUtc.Ticks)|$script:CssLanguage|$Kind"
     $hit = $Shared.ModelCache[$key]
     if ($hit) { return $hit }
-    $m = Read-CssSchemaModel -Path $full -Label $Label
+    $m = Read-CssSchemaModel -Path $full -Label $Label -Kind $Kind
     if ($Shared.ModelCache.Count -gt 20) { $Shared.ModelCache.Clear() }
     $Shared.ModelCache[$key] = $m
     $m
 }
 
 function Get-CssWebAdObjects {
-    <# AD のユーザー（スナップショットか LDAP）。LDAP は 5 分キャッシュし、要る属性が増えたら読み直す #>
-    param([Parameter(Mandatory)][hashtable]$Shared, [string[]]$Attributes, $Models, [switch]$Refresh)
-    $c = $Shared.AdCache
+    <# AD のユーザー（-Kind Group ならグループ。スナップショットか LDAP）。LDAP は 5 分キャッシュし、要る属性が増えたら読み直す #>
+    param([Parameter(Mandatory)][hashtable]$Shared, [string[]]$Attributes, $Models, [switch]$Refresh, [string]$Kind = 'User')
+    $cacheName = if ($Kind -eq 'Group') { 'AdGroupCache' } else { 'AdCache' }
+    $c = $Shared[$cacheName]
     if ($Shared.AdSnapshotPath) {
         $stamp = (Get-Item -LiteralPath $Shared.AdSnapshotPath).LastWriteTimeUtc.Ticks
         if ($Refresh -or -not $c -or $c.Stamp -ne $stamp) {
             $snap = Read-CssAdSnapshot -Path $Shared.AdSnapshotPath
-            $c = [pscustomobject]@{ Stamp = $stamp; Objects = $snap.Objects; Domain = $snap.Domain; Attributes = @($snap.Attributes); SearchBase = @($snap.SearchBase); ReadAt = Get-Date; Source = 'snapshot' }
-            $Shared.AdCache = $c
+            $objs = if ($Kind -eq 'Group') { $snap.Groups } else { $snap.Objects }
+            $c = [pscustomobject]@{ Stamp = $stamp; Objects = $objs; Domain = $snap.Domain; Attributes = @($snap.Attributes); SearchBase = @($snap.SearchBase); ReadAt = Get-Date; Source = 'snapshot' }
+            $Shared[$cacheName] = $c
         }
         return $c
     }
@@ -150,10 +164,11 @@ function Get-CssWebAdObjects {
     if ($Refresh -or -not $fresh) {
         $attrs = @(@($script:CssAdBaseAttributes) + $need + @($(if ($c) { $c.Attributes })) | Where-Object { $_ } | Sort-Object -Unique)
         $bases = if ($Models) { Get-CssSearchBase -Models $Models } else { $null }
-        $objects = @(Read-CssAdUser -Server $Shared.Server -Credential $Shared.Credential -SearchBase $bases -Attributes $attrs)
+        $objects = if ($Kind -eq 'Group') { @(Read-CssAdGroup -Server $Shared.Server -Credential $Shared.Credential -SearchBase $bases -Attributes $attrs) }
+        else { @(Read-CssAdUser -Server $Shared.Server -Credential $Shared.Credential -SearchBase $bases -Attributes $attrs) }
         $domain = if ($c -and $c.Domain) { $c.Domain } else { Get-CssAdDomainInfo -Server $Shared.Server -Credential $Shared.Credential }
         $c = [pscustomobject]@{ Stamp = $null; Objects = $objects; Domain = $domain; Attributes = $attrs; ReadAt = Get-Date; Source = 'ldap' }
-        $Shared.AdCache = $c
+        $Shared[$cacheName] = $c
     }
     $c
 }
@@ -200,6 +215,8 @@ function Get-CssWebAdIndex {
             $upns = @(Get-CssAdValue $o 'userPrincipalName')
             $dn = @(Get-CssAdValue $o 'displayName')[0]
         }
+        # グループは表示名がなければ cn（同期の DisplayName の既定の式と同じ）
+        if (-not $dn -and "$($o.ObjectType)" -eq 'group') { $dn = @(Get-CssAdValue $o 'cn')[0] }
         $sam = $sams[0]
         $upn = $upns[0]
         $entries.Add([pscustomobject]@{ Sam = $sam; Upn = $upn; DisplayName = $dn; Dn = $o.DistinguishedName; Text = "$sam`n$upn`n$dn`n$($o.DistinguishedName)".ToLowerInvariant(); Object = $o })
@@ -222,22 +239,31 @@ function Get-CssWebAdIndex {
 }
 
 function Find-CssWebAdObject {
-    <# DN、sAMAccountName、UPN でユーザーを 1 人探す（AD のキャッシュの索引を使う） #>
-    param([Parameter(Mandatory)]$AdCache, [Parameter(Mandatory)][string]$Identity)
+    <# DN、sAMAccountName、UPN でユーザー（グループ）を 1 件探す（AD のキャッシュの索引を使う） #>
+    param([Parameter(Mandatory)]$AdCache, [Parameter(Mandatory)][string]$Identity, [string]$Kind = 'User')
     $byId = (Get-CssWebAdIndex $AdCache).ById
     $hit = @(if ($byId.ContainsKey($Identity)) { $byId[$Identity] })
+    if ($Kind -eq 'Group') {
+        if ($hit.Count -eq 0) { throw (Get-CssText "AD にグループ $Identity が見つかりません" "Group $Identity wasn't found in AD") }
+        if ($hit.Count -gt 1) { throw (Get-CssText "AD にグループ $Identity が $($hit.Count) 件あります" "Found $($hit.Count) groups matching $Identity in AD") }
+    }
     if ($hit.Count -eq 0) { throw (Get-CssText "AD にユーザー $Identity が見つかりません" "User $Identity wasn't found in AD") }
     if ($hit.Count -gt 1) { throw (Get-CssText "AD にユーザー $Identity が $($hit.Count) 件あります" "Found $($hit.Count) users matching $Identity in AD") }
     $hit[0]
 }
 
 function Get-CssWebEntraIndex {
-    <# ユーザー 1 人の Entra の値（30 秒キャッシュ） #>
-    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)]$AdObject)
-    $key = $AdObject.DistinguishedName.ToLowerInvariant()
+    <# ユーザー 1 人（グループ 1 件）の Entra の値（30 秒キャッシュ）。グループを読む権限がトークンになければ、グループは Entra と比べない（$null） #>
+    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)]$AdObject, [string]$Kind = 'User')
+    $key = "$Kind|$($AdObject.DistinguishedName.ToLowerInvariant())"
     $hit = $Shared.EntraCache[$key]
     if ($hit -and ((Get-Date) - $hit.At).TotalSeconds -lt 30) { return $hit.Index }
-    $index = Get-CssEntraUserIndex -Anchors @(Get-CssSourceAnchor $AdObject) -UserPrincipalNames @(Get-CssAdValue $AdObject 'userPrincipalName') -Mode Filter
+    $index = if ($Kind -eq 'Group') {
+        $ok = $true
+        try { Assert-CssGroupScope } catch { $ok = $false }
+        if ($ok) { Get-CssEntraGroupIndex -Sids @(Get-CssObjectAnchor $AdObject Group) -Mode Filter } else { $null }
+    }
+    else { Get-CssEntraUserIndex -Anchors @(Get-CssSourceAnchor $AdObject) -UserPrincipalNames @(Get-CssAdValue $AdObject 'userPrincipalName') -Mode Filter }
     $Shared.EntraCache[$key] = [pscustomobject]@{ At = Get-Date; Index = $index }
     $index
 }
@@ -293,8 +319,8 @@ function Get-CssWebStatus {
 
 #region 式エディター
 function Get-CssWebMapping {
-    param([Parameter(Mandatory)][hashtable]$Shared)
-    $m = Get-CssWebModels $Shared
+    param([Parameter(Mandatory)][hashtable]$Shared, [string]$Kind = 'User')
+    $m = Get-CssWebModels $Shared -Kind $Kind
     $targets = @(@($m.Before.Effective.Keys) + @($m.After.Effective.Keys) | Sort-Object -Unique)
     $rows = foreach ($t in $targets) {
         $b = if ($m.Before.Effective.Contains($t)) { $m.Before.Effective[$t] } else { $null }
@@ -321,11 +347,12 @@ function Get-CssWebMapping {
         }
     }
     [ordered]@{
+        objectType = $Kind
         editable = $m.Editable
         source   = if ($m.Editable) { 'proposed' } else { 'live' }
         portal   = $portal
         rows     = @($rows)
-        changes  = @(Compare-CssSchemaModel -Before $m.Before -After $m.After)
+        changes  = @(Compare-CssSchemaModel -Before $m.Before -After $m.After | ForEach-Object { $_ | Add-Member -NotePropertyName ObjectType -NotePropertyValue $Kind -PassThru -Force })
         warnings = @($m.After.Warnings)
         sourceAttributes = @($m.Before.SourceAttributes | ForEach-Object { [ordered]@{ name = $_.Name; type = $_.Type; multi = $_.Multivalued } })
     }
@@ -362,24 +389,25 @@ function Invoke-CssWebEvaluate {
         編集中の式を、サンプルのユーザー 1 人で評価する（保存しない）。変更前の式の結果と Entra の現在値も返す。
         スコープの外のユーザーでも式は評価する（スコープの判定は別に返す）
     #>
-    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][string]$Target, [AllowEmptyString()][string]$Expression, [Parameter(Mandatory)][string]$Identity)
+    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][string]$Target, [AllowEmptyString()][string]$Expression, [Parameter(Mandatory)][string]$Identity, [string]$Kind = 'User')
     if (-not $Expression.Trim()) { throw (Get-CssText '式が空です' 'The expression is empty') }
-    $m = Get-CssWebModels $Shared
+    $m = Get-CssWebModels $Shared -Kind $Kind
     $template = if ($m.After.Effective.Contains($Target)) { $m.After.Effective[$Target] } elseif ($m.Before.Effective.Contains($Target)) { $m.Before.Effective[$Target] } else { $null }
     $draft = New-CssDraftMapping -Target $Target -Expression $Expression -Template $template
     $need = @(Get-CssWebRequiredAttribute @($m.Before, $m.After)) + @($draft.Attributes)
-    $ad = Get-CssWebAdObjects -Shared $Shared -Attributes $need -Models @($m.Before, $m.After)
-    $obj = Find-CssWebAdObject $ad $Identity
+    $ad = Get-CssWebAdObjects -Shared $Shared -Attributes $need -Models @($m.Before, $m.After) -Kind $Kind
+    $obj = Find-CssWebAdObject $ad $Identity -Kind $Kind
     $eff = [ordered]@{}
     foreach ($k in $m.After.Effective.Keys) { $eff[$k] = $m.After.Effective[$k] }
     $eff[$Target] = $draft
     $afterDraft = $m.After | Select-Object * -ExcludeProperty Effective
     $afterDraft | Add-Member -NotePropertyName Effective -NotePropertyValue $eff
-    $index = Get-CssWebEntraIndex -Shared $Shared -AdObject $obj
+    $index = Get-CssWebEntraIndex -Shared $Shared -AdObject $obj -Kind $Kind
     $in = [pscustomobject]@{ InScope = $true; Reason = $null }
-    $script:CssParseStats = @{ Api = 0; Cache = 0; Local = 0; ApiMs = 0 }
+    $script:CssParseStats = @{ Api = 0; Cache = 0; Local = 0; ApiMs = 0; Sim = 0 }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    try { $u = Invoke-CssUserDiff -AdObject $obj -Before $m.Before -After $afterDraft -Targets @($Target) -Domain $ad.Domain -EntraIndex $index -ScopeBefore $in -ScopeAfter $in }
+    # 式エディターでは、グループのメンバーは AD の値（DN）のまま出す（同期の対象になるメンバーの突き合わせは、単体テストと全体実行で行う）
+    try { $u = Invoke-CssUserDiff -AdObject $obj -Before $m.Before -After $afterDraft -Targets @($Target) -Domain $ad.Domain -EntraIndex $index -ScopeBefore $in -ScopeAfter $in -Kind $Kind }
     finally { Save-CssParseCache }
     $row = @($u.Attributes)[0]
     $pair = Test-CssInScopePair -AdObject $obj -Before $m.Before -After $m.After -SameScope (Test-CssSameScope $m.Before $m.After)
@@ -398,10 +426,10 @@ function Invoke-CssWebEvaluate {
 }
 
 function Save-CssWebMapping {
-    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][string]$Target, [string]$Expression, [switch]$Revert)
-    $m = Get-CssWebModels $Shared
+    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][string]$Target, [string]$Expression, [switch]$Revert, [string]$Kind = 'User')
+    $m = Get-CssWebModels $Shared -Kind $Kind
     if (-not $m.Editable) { throw (Get-CssText 'ステージング中ではないので保存できません。先に「ステージング開始」を押してください' "Staging isn't in progress, so you can't save. Select ""Start staging"" first") }
-    $p = @{ WorkspacePath = $Shared.WorkspacePath; TargetAttribute = $Target; Confirm = $false }
+    $p = @{ WorkspacePath = $Shared.WorkspacePath; TargetAttribute = $Target; Confirm = $false; ObjectType = $Kind }
     if ($Revert) {
         if (-not $m.Before.Effective.Contains($Target)) { $p.Remove = $true }
         else {
@@ -422,7 +450,7 @@ function Save-CssWebMapping {
         $p.Expression = $Expression.Trim()
     }
     $r = Set-CssUserMapping @p
-    [ordered]@{ target = $Target; before = $r.Before; after = $r.After; objectMappings = $r.ObjectMappings }
+    [ordered]@{ objectType = $Kind; target = $Target; before = $r.Before; after = $r.After; objectMappings = $r.ObjectMappings }
 }
 #endregion
 
@@ -432,10 +460,12 @@ function Get-CssWebUser {
         ユーザーの選択欄の候補。名前、UPN、表示名、DN の一部で探し、sAMAccountName の順に、スコープ内の人を先に Limit 人まで返す。
         スコープの判定は返す候補を決めるあいだだけ行う（全員は判定しない）。matched は検索に合う人数、more は返さなかった人数
     #>
-    param([Parameter(Mandatory)][hashtable]$Shared, [string]$Query, [switch]$Refresh, [int]$Limit = 50)
+    param([Parameter(Mandatory)][hashtable]$Shared, [string]$Query, [switch]$Refresh, [int]$Limit = 50, [string]$Kind = 'User')
     $Limit = [math]::Max(1, [math]::Min(200, $Limit))
-    $m = Get-CssWebModels $Shared
-    $ad = Get-CssWebAdObjects -Shared $Shared -Attributes (Get-CssWebRequiredAttribute @($m.Before, $m.After)) -Models @($m.Before, $m.After) -Refresh:$Refresh
+    $m = Get-CssWebModels $Shared -Kind $Kind
+    $need = @(Get-CssWebRequiredAttribute @($m.Before, $m.After))
+    if ($Kind -eq 'Group') { $need += $script:CssAdGroupAttributes }
+    $ad = Get-CssWebAdObjects -Shared $Shared -Attributes $need -Models @($m.Before, $m.After) -Refresh:$Refresh -Kind $Kind
     $index = Get-CssWebAdIndex $ad
     $q = "$Query".Trim().ToLowerInvariant()
     $same = Test-CssSameScope $m.Before $m.After
@@ -455,13 +485,14 @@ function Get-CssWebUser {
         if ($row.before -or $row.after) { $inScope.Add($row) } elseif ($outScope.Count -lt $Limit) { $outScope.Add($row) }
     }
     $users = @(@($inScope) + @($outScope) | Select-Object -First $Limit)
-    [ordered]@{ total = @($ad.Objects).Count; matched = $matched; more = [math]::Max(0, $matched - $users.Count); source = $ad.Source; users = $users }
+    [ordered]@{ objectType = $Kind; total = @($ad.Objects).Count; matched = $matched; more = [math]::Max(0, $matched - $users.Count); source = $ad.Source; users = $users }
 }
 #endregion
 
 #region 単体テストと全体実行（専用のランスペースで動かす）
 function Start-CssWebJob {
-    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][ValidateSet('user', 'diff', 'check')][string]$Kind, [string]$Identity, [string[]]$Targets, [switch]$AllMappings, [switch]$IncludeUnchanged, [switch]$Migration)
+    param([Parameter(Mandatory)][hashtable]$Shared, [Parameter(Mandatory)][ValidateSet('user', 'diff', 'check')][string]$Kind, [string]$Identity, [string[]]$Targets, [switch]$AllMappings, [switch]$IncludeUnchanged, [switch]$Migration,
+        [string]$EvaluationMode = 'Api', $SampleSize, [string[]]$SearchBase, [string]$ObjectType = 'User')
     $lock = $Shared.ControlLock
     [System.Threading.Monitor]::Enter($lock)
     try {
@@ -471,16 +502,35 @@ function Start-CssWebJob {
             $kindEn = switch ($old.Kind) { 'diff' { 'full run' } 'check' { 'scope and limits check' } default { 'single-user test' } }
             throw (Get-CssText "$($kindJa)の途中です。終わってから実行してください" "A $kindEn is in progress. Wait until it finishes, then try again")
         }
-        if ($Kind -eq 'user' -and -not $Identity) { throw (Get-CssText 'ユーザーを選んでください' 'Select a user') }
+        if ($Kind -eq 'user' -and -not $Identity) { throw $(if ($ObjectType -eq 'Group') { Get-CssText 'グループを選んでください' 'Select a group' } else { Get-CssText 'ユーザーを選んでください' 'Select a user' }) }
+        if (-not $EvaluationMode) { $EvaluationMode = 'Api' }
+        if ($EvaluationMode -cnotin 'Api', 'Sample', 'Simulate') { throw (Get-CssText "評価のしかたが正しくありません: $EvaluationMode" "Unknown evaluation mode: $EvaluationMode") }
+        $sample = $null
+        if ($null -ne $SampleSize -and "$SampleSize" -ne '') {
+            $n = 0
+            if (-not [int]::TryParse("$SampleSize", [ref]$n) -or $n -lt 0 -or $n -gt 1000) { throw (Get-CssText '式ごとの標本は 0〜1000 の数で入れてください' 'Enter a number from 0 to 1000 for the samples per expression') }
+            $sample = $n
+        }
+        # 対象の OU は DN の形のものだけ（LDAP の検索の起点とスナップショットの絞り込みに使う）
+        $bases = @($SearchBase | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        foreach ($b in $bases) {
+            if ($b.Length -gt 1000 -or $b -notmatch '^(?:[A-Za-z][A-Za-z0-9-]*=(?:[^,\\]|\\.)+,)*[A-Za-z][A-Za-z0-9-]*=(?:[^,\\]|\\.)+$' -or $b -match '[/\x00-\x1f]') {
+                throw (Get-CssText "対象の OU は DN で入れてください（例: OU=Pilot,DC=contoso,DC=com）: $b" "Enter the OU as a DN (for example, OU=Pilot,DC=contoso,DC=com): $b")
+            }
+        }
         if ($old -and $old.PowerShell) { try { $old.PowerShell.Dispose() } catch { } }
         $job = [hashtable]::Synchronized(@{
                 Id          = [guid]::NewGuid().ToString('N').Substring(0, 12)
                 Kind        = $Kind
+                ObjectType  = $ObjectType
                 State       = 'running'
                 Identity    = $Identity
                 AllMappings = [bool]$AllMappings
                 IncludeUnchanged = [bool]$IncludeUnchanged
                 Migration   = [bool]$Migration
+                EvaluationMode = $EvaluationMode
+                SampleSize  = $sample
+                SearchBase  = $bases
                 Targets     = @($Targets | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^[A-Za-z0-9_.-]+$' })
                 Language    = $script:CssLanguage   # 始めた要求の言語。専用のランスペースでも、この言語で文言を作る
                 StartedAt   = (Get-Date).ToString('o')
@@ -518,6 +568,16 @@ function Start-CssWebJob {
     finally { [System.Threading.Monitor]::Exit($lock) }
 }
 
+function Test-CssWebGroupScope {
+    <# グループを読む権限がトークンにあるか #>
+    try { Assert-CssGroupScope; $true } catch { $false }
+}
+
+function Get-CssWebGroupScopeWarning {
+    # サインイン済みの PowerShell では Start-CssWebUI がサインインし直さないので、新しい PowerShell での起動を案内する
+    Get-CssText 'グループを読む権限がトークンにないので、Entra のグループとは比べません。比べるには、画面の「終了」で Web UI を止め、新しい PowerShell でモジュールを読み込み、Start-CssWebUI に -TenantId、-ClientId、-IncludeGroups を付けて起動してください。アプリ登録に GroupMember.Read.All（委任）と管理者の同意が要ります（tools/Register-CssApp.ps1 に -ClientId と -IncludeGroups を付けると足せます）' "The token has no permission to read groups, so Entra groups aren't compared. To compare them, stop the Web UI with ""Quit"", import the module in a new PowerShell session, and run Start-CssWebUI with -TenantId, -ClientId, and -IncludeGroups. The app registration needs GroupMember.Read.All (delegated) with admin consent (tools/Register-CssApp.ps1 with -ClientId and -IncludeGroups adds it)"
+}
+
 function Get-CssWebSchemaPair {
     <#
         単体テストと全体実行で比べるスキーマ。
@@ -553,11 +613,17 @@ function Invoke-CssWebJobBody {
     try {
         if ($Job.Kind -eq 'user') {
             Update-CssProgress @{ Phase = (Get-CssText "$($Job.Identity) を評価しています" "Evaluating $($Job.Identity)") }
-            $c = Invoke-CssWebCapture { Test-CssUser @common -Identity $Job.Identity -AllMappings:$Job.AllMappings -Raw }
+            $preWarn = @()
+            $c = if ($Job.ObjectType -eq 'Group') {
+                $skip = -not (Test-CssWebGroupScope)
+                if ($skip) { $preWarn += Get-CssWebGroupScopeWarning }
+                Invoke-CssWebCapture { Test-CssGroup @common -Identity $Job.Identity -AllMappings:$Job.AllMappings -Raw -SkipEntra:$skip }
+            }
+            else { Invoke-CssWebCapture { Test-CssUser @common -Identity $Job.Identity -AllMappings:$Job.AllMappings -Raw } }
             $u = $c.Output | Select-Object -Last 1
             $Job.Result = [ordered]@{
                 user     = $u
-                warnings = @($c.Log | Where-Object Level -eq 'warn' | ForEach-Object Text)
+                warnings = @(@($preWarn) + @($c.Log | Where-Object Level -eq 'warn' | ForEach-Object Text))
                 stats    = [ordered]@{ api = $script:CssParseStats.Api; cache = $script:CssParseStats.Cache; local = $script:CssParseStats.Local; apiSec = [math]::Round($script:CssParseStats.ApiMs / 1000, 1); sec = [math]::Round($sw.Elapsed.TotalSeconds, 1); parallel = $common.ThrottleLimit }
             }
         }
@@ -585,16 +651,35 @@ function Invoke-CssWebJobBody {
         }
         else {
             Update-CssProgress @{ Phase = (Get-CssText 'スキーマを読んでいます' 'Reading the schema') }
-            $c = Invoke-CssWebCapture { Invoke-CssDiff @common -AllMappings:$Job.AllMappings -IncludeUnchanged:([bool]$Job.IncludeUnchanged) -Migration:([bool]$Job.Migration) }
+            $extra = @{ EvaluationMode = $(if ($Job.EvaluationMode) { $Job.EvaluationMode } else { 'Api' }) }
+            if ($null -ne $Job.SampleSize) { $extra.SampleSize = [int]$Job.SampleSize }
+            if (@($Job.SearchBase).Count) { $extra.SearchBase = @($Job.SearchBase) }
+            $preWarn = @()
+            if ($Job.ObjectType -eq 'Group') {
+                $extra.ObjectType = 'Group'
+                # グループを読む権限がトークンになければ、Entra とは比べない（移行前の突き合わせは Entra と比べるのでエラーになる）
+                if (-not (Test-CssWebGroupScope) -and -not $Job.Migration) { $extra.SkipEntra = $true; $preWarn += Get-CssWebGroupScopeWarning }
+            }
+            $c = Invoke-CssWebCapture { Invoke-CssDiff @common @extra -AllMappings:$Job.AllMappings -IncludeUnchanged:([bool]$Job.IncludeUnchanged) -Migration:([bool]$Job.Migration) }
             $r = $c.Output | Select-Object -Last 1
+            $e = $r.Evaluation
             $Job.Result = [ordered]@{
                 mode          = $r.Mode
+                objectType    = $r.ObjectType
                 checks        = @($r.Checks)
                 migration     = if ($r.Migration) { [ordered]@{ entraSynced = $r.Migration.EntraSynced; matched = $r.Migration.Matched; entraOnly = $r.Migration.EntraOnlyCount; unmapped = @($r.Migration.UnmappedAttributes).Count; entraDiffUsers = $r.Migration.EntraDiffUsers; newUsers = $r.Migration.InScopeByJoin.None; upnCandidates = $r.Migration.InScopeByJoin.UpnCandidate } } else { $null }
                 summary       = $r.Summary
+                # 評価のしかたと内訳（式ごとの詳しい内訳はレポートにある）
+                evaluation    = if ($e) {
+                    [ordered]@{
+                        mode = $e.Mode; sampleSize = $e.SampleSize; offline = $e.Offline; unique = $e.Unique; cached = $e.Cached; simulated = $e.Simulated
+                        api = $e.Api; sampled = $e.Sampled; mismatched = $e.Mismatched; unsupported = $e.Unsupported
+                        problems = @($e.Expressions | Where-Object { $_.Status -eq 'Mismatch' -or ($e.Mode -eq 'Sample' -and $_.Mismatched) } | ForEach-Object { @($_.Targets) -join '/' } | Select-Object -First 10)
+                    }
+                } else { $null }
                 schemaChanges = @($r.SchemaChanges).Count
                 listed        = @($r.Users).Count
-                warnings      = @($r.Warnings)
+                warnings      = @(@($preWarn) + @($r.Warnings))
                 reportUrl     = '/reports/' + (Split-Path $r.HtmlPath -Leaf)
                 htmlPath      = $r.HtmlPath
                 jsonPath      = $r.JsonPath
@@ -617,16 +702,22 @@ function Get-CssWebJob {
     param([Parameter(Mandatory)][hashtable]$Shared)
     $j = $Shared.Job
     if (-not $j) { return [ordered]@{ state = 'none' } }
+    # 評価のランスペースが進み具合にキーを足すあいだに Keys を列挙すると例外になる。Clone は SyncRoot の鍵をかけて写す
+    $snap = $j.Progress.Clone()
     $p = [ordered]@{}
-    foreach ($k in @($j.Progress.Keys)) { $p[$k] = $j.Progress[$k] }
+    foreach ($k in @($snap.Keys)) { $p[$k] = $snap[$k] }
     [ordered]@{
         id          = $j.Id
         kind        = $j.Kind
+        objectType  = $(if ($j.ObjectType) { $j.ObjectType } else { 'User' })
         state       = $j.State
         identity    = $j.Identity
         allMappings = $j.AllMappings
         includeUnchanged = [bool]$j.IncludeUnchanged
         migration   = [bool]$j.Migration
+        evaluationMode = $j.EvaluationMode
+        sampleSize  = $j.SampleSize
+        searchBase  = @($j.SearchBase)
         targets     = @($j.Targets)
         startedAt   = $j.StartedAt
         endedAt     = $j.EndedAt
@@ -673,6 +764,58 @@ function Invoke-CssWebSchemaImport {
         $res.applied = $true
         $res.backup = $r.Backup
         $Shared.LiveModel = $null
+    }
+    $res
+}
+
+function Invoke-CssWebConnectImport {
+    <#
+        Connect Sync の同期規則の書き出し（画面で選んだ .ps1。実行しない）から移行ルールを作り、変更後のスキーマとして読み込む。
+        元にするのは今の変更後のスキーマ（schema-proposed.json）。Apply がなければ、変換の結果と変更点を返すだけ（確認ダイアログに出す）
+    #>
+    param([Parameter(Mandatory)][hashtable]$Shared, $Files, [switch]$Apply)
+    $state = Get-CssStagingStateFile $Shared.WorkspacePath
+    if (-not $state -or $state.Status -ne 'Staging' -or $state.JobId -ne $Shared.Connection.JobId) { throw (Get-CssText 'ステージング中ではないので読み込めません。先に「ステージング開始」を押してください' "Staging isn't in progress, so you can't import. Select ""Start staging"" first") }
+    $notes = [System.Collections.Generic.List[string]]::new()
+    $rules = [System.Collections.Generic.List[object]]::new()
+    $names = [System.Collections.Generic.List[string]]::new()
+    foreach ($f in @($Files | Where-Object { $null -ne $_ })) {
+        $name = [System.IO.Path]::GetFileName("$(Get-CssWebArg $f 'name')")
+        if ($name -notmatch '(?i)\.ps1$') {
+            $notes.Add((Get-CssText "$name は .ps1 ではないので読みません（Synchronization Rules Editor の Export で書き出したスクリプトを選んでください）" "$name is not a .ps1 file, so it is not read (select a script exported with the Export button of the Synchronization Rules Editor)"))
+            continue
+        }
+        $names.Add($name)
+        $r = Read-CssConnectRuleFile -Text "$(Get-CssWebArg $f 'text')" -Name $name
+        foreach ($n in $r.Notes) { $notes.Add($n) }
+        foreach ($x in $r.Rules) { $rules.Add($x) }
+    }
+    if (-not $rules.Count) { throw (Get-CssText 'New-ADSyncRule の規則が見つかりません。Synchronization Rules Editor の Export で書き出したスクリプトを選んでください' 'No New-ADSyncRule rules were found. Select a script exported with the Export button of the Synchronization Rules Editor') }
+    $json = [System.IO.File]::ReadAllText($state.ProposedSchemaPath)
+    $plan = Get-CssConnectConversionPlan -Rules $rules.ToArray() -SchemaJson $json
+    # parseExpression が受け付けない式は、その属性の流れを「変換できない」にして、スキーマに入れない（件数はその後で数える）
+    $set = if (@($plan.Mappings).Count -or @($plan.Scopes).Count) { Set-CssConnectPlanSchema -SchemaJson $json -Plan $plan } else { $null }
+    $count = [ordered]@{}
+    foreach ($s in 'Converted', 'Approximate', 'NotConverted', 'Skipped') { $count[$s] = @($plan.Items | Where-Object { $_.Status -eq $s -and $_.Kind -in 'Flow', 'Scope' }).Count }
+    $res = [ordered]@{
+        files        = $names.ToArray()
+        notes        = $notes.ToArray()
+        rules        = $rules.Count
+        skippedRules = @($plan.Items | Where-Object { $_.Kind -eq 'Rule' -and $_.Status -eq 'Skipped' }).Count
+        ngRules      = @($plan.Items | Where-Object { $_.Kind -eq 'Rule' -and $_.Status -eq 'NotConverted' }).Count
+        counts       = $count
+        items        = @($plan.Items | ForEach-Object { [ordered]@{ rule = $_.Rule; file = $_.File; line = $_.Line; kind = $_.Kind; objectType = $_.ObjectType; destination = $_.Destination; target = $_.Target; status = $_.Status; expression = $_.Expression; notes = @($_.Notes) } })
+        mappings     = @($plan.Mappings).Count
+        scopes       = @($plan.Scopes).Count
+        import       = $null
+        applied      = $false
+    }
+    if ($set -and $set.Changed) {
+        $newJson = $set.Json
+        $label = Get-CssText "Connect Sync の規則（$($names -join '、')）" "Connect Sync rules ($($names -join ', '))"
+        $imp = Invoke-CssWebSchemaImport $Shared -Source 'file' -Json $newJson -FileName $label -Apply:$Apply
+        $res.import = $imp
+        $res.applied = [bool]$imp.applied
     }
     $res
 }
@@ -748,7 +891,7 @@ function Get-CssWebPlan {
                 $lines.Add((Get-CssText '同期ジョブのルールを、ステージング開始時に退避したルールに書き戻します（スキーマの PUT）。' "Restores the sync job's rules to the rules backed up when staging started (schema update, PUT)."))
                 $lines.Add((Get-CssText '書き込む前に、同期ジョブの今のルールを作業フォルダーに退避します。書き込んだ後は読み直して確かめます。' "Before writing, backs up the sync job's current rules to the workspace folder. After writing, reads them back to verify."))
                 $graphWrite = $true
-                $changes = @(Compare-CssSchemaModel -Before (ConvertTo-CssSchemaModel -Json $live) -After (ConvertTo-CssSchemaModel -Json $baseJson))
+                $changes = @(Compare-CssSchemaJson -BeforeJson $live -AfterJson $baseJson)
             }
             if ($state.Status -eq 'Published') { $lines.Add((Get-CssText '反映した後なので、再開すると、次の実行で、Entra の値が元のルールの値に戻ります。' 'The rules were already published, so after the job resumes, the next run changes values in Entra back to what the original rules produce.')) }
             else { $lines.Add((Get-CssText 'まだ反映していないので、Entra の値はステージング開始時のままです。再開すると、止めていたあいだの AD の変更だけが Entra に流れます。' "The rules haven't been published, so values in Entra are the same as when staging started. After the job resumes, only the AD changes made while it was paused flow to Entra.")) }
@@ -828,18 +971,20 @@ function Invoke-CssWebApi {
     try {
         Enter-CssWebContext $Shared
         $arg = { param($n) $v = Get-CssWebArg $Data $n; if ($null -eq $v) { Get-CssWebArg $Query $n } else { $v } }
+        $kind = Resolve-CssWebKind (& $arg 'objectType')
         $body = switch ("$Method $Name") {
             'GET status' { Get-CssWebStatus $Shared }
-            'GET mappings' { Get-CssWebMapping $Shared }
-            'GET users' { $lim = 0; if (-not [int]::TryParse("$(& $arg 'limit')", [ref]$lim)) { $lim = 50 }; Get-CssWebUser $Shared -Query (& $arg 'q') -Refresh:("$(& $arg 'refresh')" -eq '1') -Limit $lim }
+            'GET mappings' { Get-CssWebMapping $Shared -Kind $kind }
+            'GET users' { $lim = 0; if (-not [int]::TryParse("$(& $arg 'limit')", [ref]$lim)) { $lim = 50 }; Get-CssWebUser $Shared -Query (& $arg 'q') -Refresh:("$(& $arg 'refresh')" -eq '1') -Limit $lim -Kind $kind }
             'GET plan' { Get-CssWebPlan $Shared -Action (& $arg 'action') }
             'GET job' { Get-CssWebJob $Shared }
             'GET schema-export' { Get-CssWebSchemaExport $Shared -Which (& $arg 'which') }
-            'POST evaluate' { (Invoke-CssWebCapture { Invoke-CssWebEvaluate $Shared -Target (& $arg 'target') -Expression "$(& $arg 'expression')" -Identity (& $arg 'identity') }).Output | Select-Object -Last 1 }
-            'POST mapping-save' { (Invoke-CssWebCapture { Save-CssWebMapping $Shared -Target (& $arg 'target') -Expression (& $arg 'expression') }).Output | Select-Object -Last 1 }
-            'POST mapping-revert' { (Invoke-CssWebCapture { Save-CssWebMapping $Shared -Target (& $arg 'target') -Revert }).Output | Select-Object -Last 1 }
+            'POST evaluate' { (Invoke-CssWebCapture { Invoke-CssWebEvaluate $Shared -Target (& $arg 'target') -Expression "$(& $arg 'expression')" -Identity (& $arg 'identity') -Kind $kind }).Output | Select-Object -Last 1 }
+            'POST mapping-save' { (Invoke-CssWebCapture { Save-CssWebMapping $Shared -Target (& $arg 'target') -Expression (& $arg 'expression') -Kind $kind }).Output | Select-Object -Last 1 }
+            'POST mapping-revert' { (Invoke-CssWebCapture { Save-CssWebMapping $Shared -Target (& $arg 'target') -Revert -Kind $kind }).Output | Select-Object -Last 1 }
+            'POST connect-import' { (Invoke-CssWebCapture { Invoke-CssWebConnectImport $Shared -Files @(& $arg 'files') -Apply:([bool](& $arg 'apply')) }).Output | Select-Object -Last 1 }
             'POST schema-import' { (Invoke-CssWebCapture { Invoke-CssWebSchemaImport $Shared -Source (& $arg 'source') -Json "$(& $arg 'json')" -FileName "$(& $arg 'fileName')" -Apply:([bool](& $arg 'apply')) }).Output | Select-Object -Last 1 }
-            'POST job-start' { Start-CssWebJob $Shared -Kind (& $arg 'kind') -Identity (& $arg 'identity') -Targets @(& $arg 'targets') -AllMappings:([bool](& $arg 'allMappings')) -IncludeUnchanged:([bool](& $arg 'includeUnchanged')) -Migration:([bool](& $arg 'migration')) }
+            'POST job-start' { Start-CssWebJob $Shared -Kind (& $arg 'kind') -Identity (& $arg 'identity') -Targets @(& $arg 'targets') -AllMappings:([bool](& $arg 'allMappings')) -IncludeUnchanged:([bool](& $arg 'includeUnchanged')) -Migration:([bool](& $arg 'migration')) -EvaluationMode (& $arg 'evaluationMode') -SampleSize (& $arg 'sampleSize') -SearchBase @(& $arg 'searchBase') -ObjectType $kind }
             'POST control' { Invoke-CssWebControl $Shared -Action (& $arg 'action') -Resume "$(& $arg 'resume')" }
             'POST shutdown' { [ordered]@{ ok = $true } }
             default { return @{ Status = 404; Body = [ordered]@{ ok = $false; error = (Get-CssText "API がありません: $Method $Name" "No such API: $Method $Name") }; Shutdown = $false } }

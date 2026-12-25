@@ -29,14 +29,16 @@ function Get-CssUserMapping {
         users と inetOrgPersons の式が違うものは、サービスと同じく Coalesce でまとめた式を出し、Merged を true にする。
         Lists the user mappings in the schema (the effective expression for each target attribute).
         If the users and inetOrgPersons expressions differ, it shows the expression combined with Coalesce, as the service does, and sets Merged to true.
+        -ObjectType Group で、グループのマッピング（ターゲットが Group の object mapping）を一覧にする。
+        With -ObjectType Group, lists the group mappings (the object mapping whose target is Group).
     .PARAMETER Target
         ターゲット属性の名前（ワイルドカード可）
         Name of the target attribute (wildcards allowed)
     #>
     [CmdletBinding()]
-    param([string]$SchemaPath, [string]$WorkspacePath, [string]$Target = '*')
+    param([string]$SchemaPath, [string]$WorkspacePath, [string]$Target = '*', [ValidateSet('User', 'Group')][string]$ObjectType = 'User')
     $path = Resolve-CssSchemaPathArgument $SchemaPath $WorkspacePath
-    $model = Read-CssSchemaModel -Path $path
+    $model = Read-CssSchemaModel -Path $path -Kind $ObjectType
     foreach ($w in $model.Warnings) { Write-Warning $w }
     $model.Effective.Values | Where-Object { $_.Target -like $Target } |
     Select-Object Target, Expression, Type, Merged, FlowType, MatchingPriority, DefaultValue, @{ n = 'Attributes'; e = { $_.Attributes -join ', ' } }
@@ -48,6 +50,8 @@ function ConvertTo-CssMappingSourceJson {
         式から、マッピングの source（attributeMappingSource）の JSON を作る。
         [属性] だけの式と、変数だけの式はローカルで作り、それ以外は parseExpression で解析する。
         %DomainFQDN% などの変数は parseExpression が受け付けないので、仮の文字列にして解析し、結果を変数に戻す。
+        source の expression は parseExpression が返した文字列のまま（省略した引数を空の引数にし、比べる数を文字列にした形。
+        InStr([a], "b")>0 は Instr([a], "b", , )>"0"。2026-12-20 Zava で確認）。ポータルで保存したときと同じ形にする
     #>
     param([Parameter(Mandatory)][string]$Expression)
     $e = $Expression.Trim()
@@ -102,8 +106,12 @@ function Set-CssUserMapping {
         Two object mappings create Entra users (users and inetOrgPersons), so both get the same expression.
         If only one changes, the service combines them as Coalesce(inetOrgPersons, users), and the original value wins (verified in Zava on 2026-12-18).
         Expressions are parsed with parseExpression, so Connect-CssGraph is required, except for expressions that are only an [attribute] or only a variable.
+        -ObjectType Group で、グループのマッピング（ターゲットが Group の object mapping）を変える。
+        With -ObjectType Group, changes a group mapping (in the object mapping whose target is Group).
     .EXAMPLE
         Set-CssUserMapping -TargetAttribute Department -Expression 'Join(" ", Trim([department]), "(staged)")'
+    .EXAMPLE
+        Set-CssUserMapping -ObjectType Group -TargetAttribute Description -Expression 'Left(Trim([description]), 256)'
     .EXAMPLE
         Set-CssUserMapping -TargetAttribute ExtensionAttribute15 -Remove
     #>
@@ -118,26 +126,29 @@ function Set-CssUserMapping {
         [Parameter(ParameterSetName = 'Expression')][Parameter(ParameterSetName = 'SourceJson')]
         [AllowEmptyString()][string]$DefaultValue,
         [string]$SchemaPath,
-        [string]$WorkspacePath
+        [string]$WorkspacePath,
+        [ValidateSet('User', 'Group')][string]$ObjectType = 'User'
     )
     $path = Resolve-CssSchemaPathArgument $SchemaPath $WorkspacePath
     $json = [System.IO.File]::ReadAllText($path)
-    $before = ConvertTo-CssSchemaModel -Json $json
+    $before = ConvertTo-CssSchemaModel -Json $json -Kind $ObjectType
     $old = if ($before.Effective.Contains($TargetAttribute)) { $before.Effective[$TargetAttribute].Expression } else { Get-CssText '（なし）' '(none)' }
     if ($PSCmdlet.ParameterSetName -eq 'Expression') { $SourceJson = ConvertTo-CssMappingSourceJson $Expression }
     $node = [System.Text.Json.Nodes.JsonNode]::Parse($json)
-    $p = @{ Node = $node; TargetAttribute = $TargetAttribute }
+    $p = @{ Node = $node; TargetAttribute = $TargetAttribute; Kind = $ObjectType }
     if ($Remove) { $p.Remove = $true } else { $p.SourceJson = $SourceJson }
     if ($FlowType) { $p.FlowType = $FlowType }
     if ($PSBoundParameters.ContainsKey('DefaultValue')) { $p.DefaultValue = $DefaultValue }
     $count = Edit-CssUserMappingNode @p
     if ($count -eq 0) { throw (Get-CssText "$TargetAttribute のマッピングがありません" "There is no mapping for $TargetAttribute") }
     $newJson = $node.ToJsonString()
-    $after = ConvertTo-CssSchemaModel -Json $newJson
+    $after = ConvertTo-CssSchemaModel -Json $newJson -Kind $ObjectType
     $new = if ($after.Effective.Contains($TargetAttribute)) { $after.Effective[$TargetAttribute].Expression } else { Get-CssText '（削除）' '(removed)' }
-    if (-not $PSCmdlet.ShouldProcess($path, (Get-CssText "$TargetAttribute を「$old」から「$new」に変更（AD の user と inetOrgPerson の両方のマッピング、$count 件。同期ジョブには書き込まない）" "Change $TargetAttribute from `"$old`" to `"$new`" (both the AD user and inetOrgPerson mappings, $count in total; nothing is written to the sync job)"))) { return }
+    $what = if ($ObjectType -eq 'Group') { Get-CssText "グループの $TargetAttribute を「$old」から「$new」に変更（AD の group のマッピング、$count 件。同期ジョブには書き込まない）" "Change the group's $TargetAttribute from `"$old`" to `"$new`" (the AD group mapping, $count in total; nothing is written to the sync job)" }
+    else { Get-CssText "$TargetAttribute を「$old」から「$new」に変更（AD の user と inetOrgPerson の両方のマッピング、$count 件。同期ジョブには書き込まない）" "Change $TargetAttribute from `"$old`" to `"$new`" (both the AD user and inetOrgPerson mappings, $count in total; nothing is written to the sync job)" }
+    if (-not $PSCmdlet.ShouldProcess($path, $what)) { return }
     [System.IO.File]::WriteAllText($path, $newJson)
-    [pscustomobject]@{ SchemaPath = $path; Target = $TargetAttribute; Before = $old; After = $new; ObjectMappings = $count }
+    [pscustomobject]@{ SchemaPath = $path; ObjectType = $ObjectType; Target = $TargetAttribute; Before = $old; After = $new; ObjectMappings = $count }
 }
 
 function Compare-CssSchema {
@@ -147,6 +158,8 @@ function Compare-CssSchema {
         省略すると、作業フォルダーの退避したスキーマと、変更後のスキーマ（schema-proposed.json か、ジョブの現行スキーマ）を比べる。
         Lists the mappings and scope settings that differ between the before and after schemas.
         If you omit them, it compares the schema backed up in the workspace folder with the after schema (schema-proposed.json or the current schema of the job).
+        両方のスキーマにグループの object mapping があれば、グループの変更も返す（ObjectType が Group）。
+        If both schemas have an object mapping for groups, group changes are returned too (ObjectType is Group).
     #>
     [CmdletBinding()]
     param([string]$BeforeSchemaPath, [string]$AfterSchemaPath, [string]$WorkspacePath)
@@ -155,10 +168,9 @@ function Compare-CssSchema {
         if (-not $BeforeSchemaPath) { $BeforeSchemaPath = $r.Before }
         if (-not $AfterSchemaPath) { $AfterSchemaPath = $r.After }
     }
-    $b = Read-CssSchemaModel -Path $BeforeSchemaPath -Label 'before'
     $a = Read-CssSchemaModel -Path $AfterSchemaPath -Label 'after'
     foreach ($w in $a.Warnings) { Write-Warning (Get-CssText "変更後: $w" "After: $w") }
-    Compare-CssSchemaModel -Before $b -After $a
+    Compare-CssSchemaJson -BeforeJson ([System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $BeforeSchemaPath).ProviderPath)) -AfterJson ([System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $AfterSchemaPath).ProviderPath))
 }
 
 function Import-CssProposedSchema {

@@ -1,0 +1,2 @@
+# Synchronization Rules Editor の書き出しの形を、改行（CRLF と、説明の中の LF）も含めてそのまま保つ
+tests/connect-export/*.txt -text

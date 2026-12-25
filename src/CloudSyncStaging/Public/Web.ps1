@@ -33,6 +33,13 @@ function Start-CssWebUI {
     .PARAMETER UseDeviceCode
         -TenantId と -ClientId でサインインするときに、ブラウザーではなくデバイスコードを使う
         When signing in with -TenantId and -ClientId, uses a device code instead of a browser.
+    .PARAMETER IncludeGroups
+        -TenantId と -ClientId でサインインするときに、グループを読むアクセス許可（GroupMember.Read.All）も求める。
+        画面でグループを評価し、Entra のグループと比べるときに要る（アプリ登録にこのアクセス許可と管理者の同意が要る）。
+        サインイン済みの PowerShell では今のサインインを使うので、付けても効かない。新しい PowerShell で起動する
+        When signing in with -TenantId and -ClientId, also requests the permission to read groups (GroupMember.Read.All).
+        It's needed to evaluate groups in the Web UI and compare them with Entra groups (the app registration needs this permission with admin consent).
+        It has no effect in a PowerShell session that's already signed in, because the current sign-in is used. Start the Web UI in a new session.
     .EXAMPLE
         Connect-CssGraph -TenantId <テナント ID> -ClientId <アプリ ID>
         Start-CssWebUI
@@ -50,7 +57,8 @@ function Start-CssWebUI {
         [string]$TenantId,
         [string]$ClientId,
         [ValidateRange(1, 16)][int]$ThrottleLimit = $script:CssDefaultThrottleLimit,
-        [switch]$UseDeviceCode
+        [switch]$UseDeviceCode,
+        [switch]$IncludeGroups
     )
     if (-not (Get-Module Pode)) {
         if (-not (Get-Module -ListAvailable Pode)) {
@@ -59,7 +67,7 @@ function Start-CssWebUI {
         Import-Module Pode -Global -ErrorAction Stop
     }
     if (-not $script:CssConnection) {
-        if ($TenantId -and $ClientId) { Connect-CssGraph -TenantId $TenantId -ClientId $ClientId -UseDeviceCode:$UseDeviceCode }
+        if ($TenantId -and $ClientId) { Connect-CssGraph -TenantId $TenantId -ClientId $ClientId -UseDeviceCode:$UseDeviceCode -IncludeGroups:$IncludeGroups }
         else { throw (Get-CssText '先に Connect-CssGraph でサインインしてください（-TenantId と -ClientId を渡すと、ここでサインインします）' 'Sign in first with Connect-CssGraph (or pass -TenantId and -ClientId to sign in here)') }
     }
     $ws = Resolve-CssWorkspace $WorkspacePath -Create

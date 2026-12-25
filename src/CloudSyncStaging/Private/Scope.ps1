@@ -188,6 +188,11 @@ function Test-CssInScope {
         if (-not $hit) { return [pscustomobject]@{ InScope = $false; Reason = (Get-CssText 'OU のスコープ外' 'Outside the OU scope') } }
     }
     if ($Model.GroupFilter.Count) {
+        if ($type -eq 'group') {
+            foreach ($g in $Model.GroupFilter) {
+                if ($AdObject.DistinguishedName -ieq $g) { return [pscustomobject]@{ InScope = $null; Reason = (Get-CssText 'グループのスコープに指定したグループそのもの。同期されるかは Learn に書かれていない' 'One of the groups selected for group scoping. Learn doesn''t say whether it is synced itself') } }
+            }
+        }
         $memberOf = @(Get-CssAdValue $AdObject 'memberOf')
         $hit = $false
         foreach ($g in $Model.GroupFilter) {

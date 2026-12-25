@@ -123,7 +123,7 @@ function Publish-CssStaging {
     $SchemaPath = $plan.SchemaPath
     $changes = @($plan.Changes)
     Write-Host (Get-CssText "ステージング開始時からの変更: $($changes.Count) 件" "Changes since staging started: $($changes.Count)")
-    foreach ($c in $changes) { Write-Host "  [$($c.Change)] $($c.Target): $($c.Before) → $($c.After)" }
+    foreach ($c in $changes) { Write-Host "  $(if ($c.ObjectType -eq 'Group') { Get-CssText '[グループ] ' '[Group] ' })[$($c.Change)] $($c.Target): $($c.Before) → $($c.After)" }
 
     $resume = Get-CssResumeText -NoResume:$NoResume -Restart:$Restart
     $action = if ($putJson) { Get-CssText "同期ジョブのルールを $SchemaPath の内容に書き換え、$resume" "Replace the sync job's rules with the contents of $SchemaPath, then $resume" } else { Get-CssText "ルールは書き換えずに、$resume" "Leave the rules unchanged and $resume" }

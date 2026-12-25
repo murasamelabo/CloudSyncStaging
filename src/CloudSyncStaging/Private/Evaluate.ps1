@@ -5,11 +5,12 @@
 # - %DomainFQDN%、%DomainNetBios% は送る前にドメインの値へ置き換える（parseExpression には値がない）
 # - IIF の空の引数は、parseExpression が受け付けないので、目印の文字列にして送り、結果の目印を「値なし」に戻す
 # - 多くのユーザーを評価するときは、まだキャッシュにない呼び出しを前もって並列で行う（Invoke-CssParsePrefetch）
+# - 差分の評価は、モードによってローカルの評価（シミュレーション）の結果も使う（EvaluationMode.ps1、Simulate.ps1）
 
 $script:CssParseCache = @{}
 $script:CssParseCachePath = $null
 $script:CssParseCacheDirty = $false
-$script:CssParseStats = @{ Api = 0; Cache = 0; Local = 0; ApiMs = 0 }
+$script:CssParseStats = @{ Api = 0; Cache = 0; Local = 0; ApiMs = 0; Sim = 0 }
 $script:CssParsePrefetched = $null
 $script:CssModuleManifest = Join-Path (Split-Path $PSScriptRoot -Parent) 'CloudSyncStaging.psd1'
 # 並列の数の既定。Zava で 16 本・2,000 回続けて呼んでも 429 は出なかった（2026-12-19）
@@ -27,6 +28,7 @@ function Update-CssProgress {
     $p['Api'] = $script:CssParseStats.Api
     $p['Cache'] = $script:CssParseStats.Cache
     $p['Local'] = $script:CssParseStats.Local
+    $p['Sim'] = [int]$script:CssParseStats.Sim
     $p['UpdatedAt'] = (Get-Date).ToString('o')
 }
 
@@ -58,7 +60,8 @@ function Initialize-CssParseCache {
     # Web UI では複数のランスペースで同じ表を使うので、同期をとる表にする
     $script:CssParseCache = [hashtable]::Synchronized(@{})
     if ($Path -and (Test-Path -LiteralPath $Path)) {
-        $data = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable
+        # 日時の形の文字列（DateFromNum の結果など）を日時の値に変えないよう、-DateKind String で読む
+        $data = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable -DateKind String
         foreach ($k in $data.Keys) { $script:CssParseCache[$k] = [pscustomobject]$data[$k] }
     }
 }
@@ -104,7 +107,10 @@ function Get-CssExpressionInput {
     foreach ($name in ($AttributeNames | Sort-Object -Unique)) {
         $vals = @(Get-CssAdValue $AdObject $name)
         if ($vals.Count -eq 0) { continue }
-        if ($vals.Count -gt 1 -or $name -in 'proxyAddresses', 'memberOf', 'objectClass', 'otherTelephone', 'otherMobile', 'url', 'postOfficeBox') {
+        # objectSid は、AD の読み取りで S-1-… の文字列にしている。同期のエージェントは式にバイナリを渡す（StringFromSID の引数）ので、
+        # parseExpression にも Base64 のバイナリで渡す（S-1-… の文字列を渡すと、StringFromSID は値なしを返す。2026-12-19 Zava で確認）
+        if ($name -eq 'objectSid') { $vals = @($vals | ForEach-Object { $b = ConvertTo-CssSidBase64 "$_"; if ($b) { $b } else { $_ } }) }
+        if ($vals.Count -gt 1 -or $name -in 'proxyAddresses', 'memberOf', 'member', 'objectClass', 'otherTelephone', 'otherMobile', 'url', 'postOfficeBox') {
             [ordered]@{ key = $name; 'value@odata.type' = '#Collection(String)'; value = @($vals) }
         }
         else {
@@ -168,7 +174,10 @@ function Invoke-CssMappingEvaluation {
         $note = $null
         if ($req.Rewritten) {
             $result = Resolve-CssNoValueResult $result
-            $note = Get-CssText 'IIF の空の引数（値なし）は parseExpression が受け付けないため、目印の文字列に置き換えて評価した' 'parseExpression does not accept empty IIF arguments (no value), so the tool replaced them with a marker string for the evaluation'
+            $note = if ($req.Nested) {
+                Get-CssText 'IIF の空の引数（値なし）は parseExpression が受け付けないため、目印の文字列か、入力に渡さない属性（ほかの関数の中にあるとき）に置き換えて評価した' 'parseExpression does not accept empty IIF arguments (no value), so the tool replaced them with a marker string, or with an attribute that is not passed as input (inside other functions), for the evaluation'
+            }
+            else { Get-CssText 'IIF の空の引数（値なし）は parseExpression が受け付けないため、目印の文字列に置き換えて評価した' 'parseExpression does not accept empty IIF arguments (no value), so the tool replaced them with a marker string for the evaluation' }
         }
         $result = Resolve-CssErrorFunctionResult -Expression $req.Expression -Properties $req.Properties -Result $result
         $result | Add-Member -NotePropertyName Note -NotePropertyValue $note -Force
@@ -188,11 +197,13 @@ function ConvertTo-CssParseableExpression {
         IIF の空の引数を、目印の文字列（"__CSS_NO_VALUE__"）に置き換える。
         parseExpression は、IIF の 2 番目か 3 番目の引数が空だと ExpressionInvalid（A required parameter is missing）を返す
         （既定の LastPasswordChangeTimestamp の式など。2026-12-18 Zava で確認）。ほかの関数（Join、FormatDateTime など）の空の引数は受け付けるので、そのままにする。
-        戻り値: Expression（送る式）、Rewritten（置き換えたか）
+        目印の文字列は、IIF の枝だけを通って式の結果になるときに使う（結果が目印なら値なし）。ほかの関数の引数や IIF の条件の中にあると、
+        目印が値として扱われる（Coalesce が次の引数に進まないなど）ので、入力に渡さない属性 [__CSS_NO_VALUE__] にする（値なしになる）。
+        戻り値: Expression（送る式）、Rewritten（置き換えたか）、Nested（属性に置き換えたものがあるか）
     #>
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Expression)
     $s = $Expression
-    $inserts = [System.Collections.Generic.List[int]]::new()
+    $inserts = [System.Collections.Generic.List[object]]::new()
     $stack = [System.Collections.Generic.Stack[object]]::new()
     $i = 0
     while ($i -lt $s.Length) {
@@ -223,15 +234,24 @@ function ConvertTo-CssParseableExpression {
         if (($c -eq ',' -or $c -eq ')') -and $stack.Count) {
             $top = $stack.Peek()
             $arg = $s.Substring($top.ArgStart, $i - $top.ArgStart)
-            if (-not $arg.Trim() -and $top.Name -ieq 'IIF' -and $top.ArgIndex -ge 1) { $inserts.Add($i) }
+            if (-not $arg.Trim() -and $top.Name -ieq 'IIF' -and $top.ArgIndex -ge 1) {
+                # 外側がすべて IIF の枝（2 番目か 3 番目の引数）なら、目印の文字列。そうでなければ、入力にない属性
+                $outer = @($stack)
+                $nested = $false
+                for ($f = 1; $f -lt $outer.Count; $f++) { if ($outer[$f].Name -ine 'IIF' -or $outer[$f].ArgIndex -lt 1) { $nested = $true; break } }
+                $inserts.Add([pscustomobject]@{ Pos = $i; Nested = $nested })
+            }
             if ($c -eq ',') { $top.ArgIndex++; $top.ArgStart = $i + 1 } else { $null = $stack.Pop() }
         }
         $i++
     }
-    if ($inserts.Count -eq 0) { return [pscustomobject]@{ Expression = $Expression; Rewritten = $false } }
+    if ($inserts.Count -eq 0) { return [pscustomobject]@{ Expression = $Expression; Rewritten = $false; Nested = $false } }
     $sb = [System.Text.StringBuilder]::new($s)
-    foreach ($pos in ($inserts | Sort-Object -Descending)) { $null = $sb.Insert($pos, " `"$script:CssNoValueMarker`"") }
-    [pscustomobject]@{ Expression = $sb.ToString(); Rewritten = $true }
+    foreach ($x in ($inserts | Sort-Object Pos -Descending)) {
+        $text = if ($x.Nested) { " [$script:CssNoValueMarker]" } else { " `"$script:CssNoValueMarker`"" }
+        $null = $sb.Insert($x.Pos, $text)
+    }
+    [pscustomobject]@{ Expression = $sb.ToString(); Rewritten = $true; Nested = [bool](@($inserts | Where-Object Nested).Count) }
 }
 
 function Resolve-CssNoValueResult {
@@ -251,7 +271,7 @@ function Get-CssParseRequest {
         関数の式を parseExpression で評価するのに要るもの（送る式、入力、キャッシュのキー）。
         ローカルで値が決まるもの（[属性] だけ、定数だけ）は $null。変数の値がないときは Error に理由を入れる
     #>
-    param([Parameter(Mandatory)]$Mapping, [Parameter(Mandatory)]$AdObject, $Domain)
+    param([Parameter(Mandatory)]$Mapping, [Parameter(Mandatory)]$AdObject, $Domain, [string]$Target)
     if ($Mapping.Type -in 'Attribute', 'Constant' -and -not $Mapping.Merged) { return $null }
     try { $expr = Resolve-CssExpressionVariable -Expression $Mapping.Expression -Domain $Domain }
     catch { return [pscustomobject]@{ Error = $_.Exception.Message } }
@@ -260,17 +280,20 @@ function Get-CssParseRequest {
     [pscustomobject]@{
         Expression = $conv.Expression
         Rewritten  = $conv.Rewritten
+        Nested     = $conv.Nested
         Properties = $props
         Key        = Get-CssCacheKey -Expression $conv.Expression -Properties $props
         Error      = $null
+        Target     = $Target   # 評価のまとめに出す属性名（差分の評価で使う）
     }
 }
 
 function Get-CssParseResult {
     <#
     .SYNOPSIS
-        parseExpression の結果を、キャッシュか API から得る。戻り値: Ok、Values、Error、By（cache / api）
-        前もって並列で呼んだもの（Invoke-CssParsePrefetch）は、最初に使うときに By を api にする（逐次のときと数え方をそろえる）
+        parseExpression の結果を、キャッシュ、シミュレーションの結果、API の順に探して得る。戻り値: Ok、Values、Error、By（cache / sim / api）
+        前もって並列で呼んだもの（Invoke-CssParsePrefetch）は、最初に使うときに By を api にする（逐次のときと数え方をそろえる）。
+        シミュレーションの結果（$script:CssSimTable）は、差分の評価で Sample か Simulate のモードのときだけある（EvaluationMode.ps1）
     #>
     param([Parameter(Mandatory)]$Request)
     $key = $Request.Key
@@ -281,6 +304,20 @@ function Get-CssParseResult {
         else { $script:CssParseStats.Cache++ }
         return [pscustomobject]@{ Ok = [bool]$c.Ok; Values = @($c.Values); Error = $c.Error; By = $by }
     }
+    if ($script:CssSimTable) {
+        $s = $script:CssSimTable[$key]
+        if ($s) {
+            $script:CssParseStats.Sim++
+            return [pscustomobject]@{ Ok = [bool]$s.Ok; Values = @($s.Values); Error = $s.Error; By = 'sim' }
+        }
+    }
+    Invoke-CssParseApiCall $Request
+}
+
+function Invoke-CssParseApiCall {
+    <# parseExpression を 1 回呼び、結果をキャッシュに入れる。戻り値: Ok、Values、Error、By（api） #>
+    param([Parameter(Mandatory)]$Request)
+    $key = $Request.Key
     $script:CssParseStats.Api++
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $r = & $script:CssParseInvoker $Request.Expression $Request.Properties
@@ -301,8 +338,8 @@ function Get-CssUserParseRequest {
     $sa = if ($ScopeAfter) { $ScopeAfter } else { Test-CssInScope $AdObject $After }
     if ($null -eq $sb.InScope -or $null -eq $sa.InScope -or -not $sa.InScope) { return }
     foreach ($t in $Targets) {
-        if ($sb.InScope -and $Before.Effective.Contains($t)) { Get-CssParseRequest -Mapping $Before.Effective[$t] -AdObject $AdObject -Domain $Domain }
-        if ($After.Effective.Contains($t)) { Get-CssParseRequest -Mapping $After.Effective[$t] -AdObject $AdObject -Domain $Domain }
+        if ($sb.InScope -and $Before.Effective.Contains($t)) { Get-CssParseRequest -Mapping $Before.Effective[$t] -AdObject $AdObject -Domain $Domain -Target $t }
+        if ($After.Effective.Contains($t)) { Get-CssParseRequest -Mapping $After.Effective[$t] -AdObject $AdObject -Domain $Domain -Target $t }
     }
 }
 
@@ -338,10 +375,11 @@ function Invoke-CssParsePrefetch {
     .DESCRIPTION
         同じ式と入力の組み合わせは 1 回だけ呼ぶ。ThrottleLimit が 1 以下なら何もしない（評価のときに 1 件ずつ呼ぶ）。
         ランスペースごとにこのモジュールを読み込み、接続（トークン）は同じものを使う。429 は各ランスペースで Retry-After に従って再試行する。
+        -Append なら、前に呼んだものの記録（最初に使うときに API の結果として数えるもの）を残す。
         戻り値: 呼んだ件数
     #>
-    param([object[]]$Requests, [int]$ThrottleLimit = $script:CssDefaultThrottleLimit)
-    $script:CssParsePrefetched = [System.Collections.Generic.HashSet[string]]::new()
+    param([object[]]$Requests, [int]$ThrottleLimit = $script:CssDefaultThrottleLimit, [switch]$Append)
+    if (-not $Append -or $null -eq $script:CssParsePrefetched) { $script:CssParsePrefetched = [System.Collections.Generic.HashSet[string]]::new() }
     $todo = [ordered]@{}
     foreach ($r in $Requests) {
         if (-not $r -or $r.Error -or $todo.Contains($r.Key) -or $script:CssParseCache.ContainsKey($r.Key)) { continue }

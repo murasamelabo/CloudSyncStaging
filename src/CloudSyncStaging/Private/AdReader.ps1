@@ -33,6 +33,10 @@ $script:CssAdBaseAttributes = @(
     'sAMAccountName', 'userPrincipalName', 'displayName', 'cn', 'memberOf', 'userAccountControl',
     'isCriticalSystemObject', 'adminDescription', 'mailNickname', 'msExchRecipientTypeDetails', 'whenChanged'
 )
+# グループを読むときに足す属性（スコープの既定の条件と、メンバーの突き合わせに使う）
+$script:CssAdGroupAttributes = @('groupType', 'member', 'mail', 'proxyAddresses', 'description')
+# いつも配列で持つ属性（値が 1 つでも配列）
+$script:CssAdArrayAttributes = @('objectClass', 'memberOf', 'proxyAddresses', 'member')
 
 function New-CssDirectoryEntry {
     param([string]$Server, [string]$Dn, [System.Management.Automation.PSCredential]$Credential)
@@ -94,19 +98,62 @@ function ConvertTo-CssAdValue {
     [string]$Value
 }
 
+function Get-CssAdRangedValue {
+    <#
+        値の多い属性（グループの member など）の残りを、範囲を指定して読む（読み取りだけ）。
+        AD は 1 回の検索で返す値の数に上限があり（既定で 1,500）、超えると「member;range=0-1499」のように一部だけを返す
+    #>
+    param([string]$Server, [System.Management.Automation.PSCredential]$Credential, [string]$Dn, [string]$Name, [int]$Start)
+    $values = New-Object System.Collections.Generic.List[object]
+    # ADsPath では DN の中の / をエスケープする
+    $entry = New-CssDirectoryEntry -Server $Server -Dn ($Dn.Replace('/', '\/')) -Credential $Credential
+    try {
+        $prefix = "$($Name.ToLowerInvariant());range="
+        while ($true) {
+            $s = New-Object System.DirectoryServices.DirectorySearcher($entry)
+            $s.SearchScope = 'Base'
+            $s.Filter = '(objectClass=*)'
+            $null = $s.PropertiesToLoad.Add("$Name;range=$Start-*")
+            $r = $s.FindOne()
+            if (-not $r) { break }
+            $key = $null
+            foreach ($k in $r.Properties.PropertyNames) { if ("$k".ToLowerInvariant().StartsWith($prefix)) { $key = "$k"; break } }
+            if (-not $key) { break }
+            foreach ($v in $r.Properties[$key]) { $values.Add($v) }
+            if ($key -match '-\*$') { break }
+            if ($key -match '-(\d+)$') { $Start = [int]$Matches[1] + 1 } else { break }
+        }
+    }
+    finally { Close-CssDirectoryEntry $entry }
+    $values.ToArray()
+}
+
 function ConvertFrom-CssSearchResult {
-    param($Result, [string[]]$Attributes)
+    param($Result, [string[]]$Attributes, [string]$Server, [System.Management.Automation.PSCredential]$Credential)
     $attrs = [ordered]@{}
     foreach ($name in $Attributes) {
         $key = $name.ToLowerInvariant()
-        if (-not $Result.Properties.Contains($key)) { continue }
-        $vals = @($Result.Properties[$key] | ForEach-Object { ConvertTo-CssAdValue -Name $name -Value $_ } | Where-Object { $null -ne $_ })
+        $raw = $null
+        if ($Result.Properties.Contains($key)) { $raw = @($Result.Properties[$key]) }
+        else {
+            # 値が多いと「member;range=0-1499」の名前で一部だけが返る。残りは範囲を指定して読む
+            $rangeKey = $null
+            foreach ($k in $Result.Properties.PropertyNames) { if ("$k".ToLowerInvariant().StartsWith("$key;range=")) { $rangeKey = "$k"; break } }
+            if (-not $rangeKey) { continue }
+            $raw = @($Result.Properties[$rangeKey])
+            if ($rangeKey -match '-(\d+)$') {
+                $dn = [string]@($Result.Properties['distinguishedname'])[0]
+                $raw = @($raw) + @(Get-CssAdRangedValue -Server $Server -Credential $Credential -Dn $dn -Name $name -Start ([int]$Matches[1] + 1))
+            }
+        }
+        $vals = @($raw | ForEach-Object { ConvertTo-CssAdValue -Name $name -Value $_ } | Where-Object { $null -ne $_ })
         if ($vals.Count -eq 0) { continue }
-        if ($vals.Count -eq 1 -and $name -notin @('objectClass', 'memberOf', 'proxyAddresses')) { $attrs[$name] = $vals[0] } else { $attrs[$name] = $vals }
+        if ($vals.Count -eq 1 -and $name -notin $script:CssAdArrayAttributes) { $attrs[$name] = $vals[0] } else { $attrs[$name] = $vals }
     }
     $classes = @($attrs['objectClass'])
     $type = 'user'
-    if ($classes -contains 'inetOrgPerson') { $type = 'inetOrgPerson' }
+    if ($classes -contains 'group') { $type = 'group' }
+    elseif ($classes -contains 'inetOrgPerson') { $type = 'inetOrgPerson' }
     New-Object psobject -Property ([ordered]@{
             DistinguishedName = [string]$attrs['distinguishedName']
             ObjectType        = $type
@@ -132,18 +179,57 @@ function Read-CssAdUser {
         [string]$Identity,
         [int]$PageSize = 500
     )
+    Read-CssAdObject -Kind User -Server $Server -Credential $Credential -SearchBase $SearchBase -Attributes $Attributes -Identity $Identity -PageSize $PageSize
+}
+
+function Read-CssAdGroup {
+    <#
+    .SYNOPSIS
+        LDAP でグループ（objectCategory=group）を読む。読み取りだけ。メンバー（member）は、値が多くても全部読む。
+    .PARAMETER Identity
+        1 件だけ読むとき。sAMAccountName、DN、cn のどれか
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$Server,
+        [System.Management.Automation.PSCredential]$Credential,
+        [string[]]$SearchBase,
+        [string[]]$Attributes,
+        [string]$Identity,
+        [int]$PageSize = 500
+    )
+    Read-CssAdObject -Kind Group -Server $Server -Credential $Credential -SearchBase $SearchBase -Attributes $Attributes -Identity $Identity -PageSize $PageSize
+}
+
+function Read-CssAdObject {
+    <# LDAP でユーザーかグループを読む（-Kind User か Group）。読み取りだけ #>
+    [CmdletBinding()]
+    param(
+        [ValidateSet('User', 'Group')][string]$Kind = 'User',
+        [string]$Server,
+        [System.Management.Automation.PSCredential]$Credential,
+        [string[]]$SearchBase,
+        [string[]]$Attributes,
+        [string]$Identity,
+        [int]$PageSize = 500
+    )
     $names = New-Object System.Collections.Generic.List[string]
-    foreach ($a in @($script:CssAdBaseAttributes) + @($Attributes)) {
+    $extra = @()
+    if ($Kind -eq 'Group') { $extra = $script:CssAdGroupAttributes }
+    foreach ($a in @($script:CssAdBaseAttributes) + @($extra) + @($Attributes)) {
         if ($a -and -not ($names | Where-Object { $_ -ieq $a })) { $names.Add($a) }
     }
     if (-not $SearchBase -or $SearchBase.Count -eq 0) {
         $info = Get-CssAdDomainInfo -Server $Server -Credential $Credential
         $SearchBase = @($info.DistinguishedName)
     }
-    $filter = '(&(objectCategory=person)(objectClass=user))'
+    $class = '(&(objectCategory=person)(objectClass=user))'
+    if ($Kind -eq 'Group') { $class = '(objectCategory=group)' }
+    $filter = $class
     if ($Identity) {
         $esc = $Identity -replace '\\', '\5c' -replace '\*', '\2a' -replace '\(', '\28' -replace '\)', '\29'
-        $filter = "(&(objectCategory=person)(objectClass=user)(|(sAMAccountName=$esc)(userPrincipalName=$esc)(distinguishedName=$esc)))"
+        if ($Kind -eq 'Group') { $filter = "(&$class(|(sAMAccountName=$esc)(distinguishedName=$esc)(cn=$esc)))" }
+        else { $filter = "(&$class(|(sAMAccountName=$esc)(userPrincipalName=$esc)(distinguishedName=$esc)))" }
     }
     $seen = @{}
     foreach ($base in $SearchBase) {
@@ -158,7 +244,7 @@ function Read-CssAdUser {
             # DN がないと、FindAll か、結果を読み始めたところで例外になる
             $results = $searcher.FindAll()
             foreach ($r in $results) {
-                $o = ConvertFrom-CssSearchResult -Result $r -Attributes $names
+                $o = ConvertFrom-CssSearchResult -Result $r -Attributes $names -Server $Server -Credential $Credential
                 if ($seen.ContainsKey($o.DistinguishedName)) { continue }
                 $seen[$o.DistinguishedName] = $true
                 $o
@@ -264,29 +350,38 @@ function Get-CssAdDomainObjectCount {
 }
 
 function Write-CssAdSnapshot {
-    <# AD のユーザーを読んで、スナップショット（JSON）にする。ファイルに書いたパスを返す #>
+    <# AD のユーザー（-IncludeGroups ならグループも）を読んで、スナップショット（JSON）にする。ファイルに書いたパスを返す #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Path,
         [string]$Server,
         [System.Management.Automation.PSCredential]$Credential,
         [string[]]$SearchBase,
-        [string[]]$Attributes
+        [string[]]$Attributes,
+        [switch]$IncludeGroups
     )
     $info = Get-CssAdDomainInfo -Server $Server -Credential $Credential
     $objects = @(Read-CssAdUser -Server $Server -Credential $Credential -SearchBase $SearchBase -Attributes $Attributes)
+    $groupCount = 0
+    if ($IncludeGroups) {
+        $groups = @(Read-CssAdGroup -Server $Server -Credential $Credential -SearchBase $SearchBase -Attributes $Attributes)
+        $groupCount = $groups.Count
+        $objects = @($objects) + @($groups)
+        $Attributes = @($Attributes) + @($script:CssAdGroupAttributes)
+    }
     $snapshot = [ordered]@{
         format     = 'CloudSyncStaging.AdSnapshot/1'
         exportedAt = (Get-Date).ToUniversalTime().ToString('o')
         domain     = [ordered]@{ distinguishedName = $info.DistinguishedName; fqdn = $info.Fqdn; netBiosName = $info.NetBiosName }
         server     = $info.Server
         searchBase = $(if ($SearchBase) { @($SearchBase) } else { @($info.DistinguishedName) })
+        includeGroups = [bool]$IncludeGroups
         attributes = @(@($script:CssAdBaseAttributes) + @($Attributes) | Where-Object { $_ } | Sort-Object -Unique)
         objects    = @($objects | ForEach-Object { [ordered]@{ distinguishedName = $_.DistinguishedName; objectType = $_.ObjectType; attributes = $_.Attributes } })
     }
     $json = $snapshot | ConvertTo-Json -Depth 10
     $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     [System.IO.File]::WriteAllText($full, $json, (New-Object System.Text.UTF8Encoding($false)))
-    Write-Verbose (Get-CssText "AD のユーザー $($objects.Count) 件を書き出しました: $full" "Wrote $($objects.Count) AD users: $full")
+    Write-Verbose (Get-CssText "AD のユーザー $($objects.Count - $groupCount) 件とグループ $groupCount 件を書き出しました: $full" "Wrote $($objects.Count - $groupCount) AD users and $groupCount groups: $full")
     $full
 }
